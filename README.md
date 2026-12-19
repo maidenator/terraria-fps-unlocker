@@ -5,7 +5,6 @@
 <h1 align="center">Terraria FPS Unlocker</h1>
 
 <p align="center">
-  <strong>unlockfps_terraria</strong><br />
   A Windows FPS unlocker and high-refresh interpolation launcher for <strong>Vanilla Terraria</strong>
 </p>
 
