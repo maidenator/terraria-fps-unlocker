@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>unlockfps_terraria</AssemblyName>
+    <RootNamespace>unlockfps_terraria</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Resources\app.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <PublishSingleFile>false</PublishSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
+    <EmbeddedResource Include="Resources\app.ico" LogicalName="unlockfps_terraria.Resources.app.ico" />
+  </ItemGroup>
+
+  <!-- Build the x86 .NET 4.8 Terraria runtime stub and embed it (mirrors genshin-fps-unlock's UnlockerStub embedding) -->
+  <Target Name="BuildAndStageStub" BeforeTargets="AssignTargetPaths;PrepareResourceNames">
+    <PropertyGroup>
+      <_StubProject>$(MSBuildProjectDirectory)\..\TerrariaFpsStub\TerrariaFpsStub.csproj</_StubProject>
+      <_StubOutDir>$(MSBuildProjectDirectory)\..\TerrariaFpsStub\bin\$(Configuration)\net48\</_StubOutDir>
+      <_ResDir>$(MSBuildProjectDirectory)\Resources\</_ResDir>
+    </PropertyGroup>
+    <MSBuild Projects="$(_StubProject)"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=AnyCPU"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;IncludeNativeLibrariesForSelfExtract" />
+    <MakeDir Directories="$(_ResDir)" />
+    <Copy SourceFiles="$(_StubOutDir)TerrariaFpsStub.exe" DestinationFolder="$(_ResDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(_StubOutDir)0Harmony.dll" DestinationFolder="$(_ResDir)" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <EmbeddedResource Include="Resources\TerrariaFpsStub.exe" LogicalName="unlockfps_terraria.Resources.TerrariaFpsStub.exe" />
+      <EmbeddedResource Include="Resources\0Harmony.dll" LogicalName="unlockfps_terraria.Resources.0Harmony.dll" />
+    </ItemGroup>
+  </Target>
+
+</Project>

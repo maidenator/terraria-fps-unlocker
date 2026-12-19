@@ -1,0 +1,704 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
+
+namespace TerrariaFpsStub
+{
+    /// <summary>
+    /// Runtime Harmony hooks modeled after Yukurotei/TerrariaHighFPS:
+    /// - Leaves Terraria's built-in FrameSkipMode.Off 60 Hz accumulator and VSync completely untouched.
+    /// - Hooks Main.DoDraw (PreDraw/PostDraw) using Main.GameUpdateCount + Main.UpdateTimeAccumulator.
+    /// - Hooks Main.Update (Prefix) only to refresh hardware mouse coords on skipped frames.
+    /// - Transpiles Main.DoDraw's per-frame Lighting.LightTiles call for 15 Hz lighting cadence
+    ///   (Color lighting mode), avoiding redundant relights and world target rebuilds above 60 FPS.
+    /// - Applies the launcher's software FPS cap / Power Save FPS in PreDraw.
+    /// </summary>
+    internal static class TerrariaHooks
+    {
+        private const double DefaultTargetFrameTime = 1.0 / 60.0;
+        private const double LightingStagesPerSecond = 15.0 * 4.0; // 15 full 4-stage relights/sec (vanilla rate)
+        private const double LightingMaxCredit = 4.0;
+
+        private static Harmony _harmony;
+        private static Assembly _terrariaAssembly;
+        private static RuntimeSettings _settings;
+        private static InterpolationEngine _interpolation;
+        private static FramePacer _pacer;
+        private static bool _mainHooksInstalled;
+
+        // Cached reflection members
+        private static double _targetFrameTime = DefaultTargetFrameTime;
+        private static FieldInfo _frameSkipModeField;
+        private static object _frameSkipOffValue;
+        private static FieldInfo _updateTimeAccumulatorField;
+        private static FieldInfo _showSplashField;
+        private static FieldInfo _renderCountField;
+        private static PropertyInfo _gameUpdateCountProp;
+        private static FieldInfo _gameUpdateCountField;
+        private static PropertyInfo _usingNewLightingProp;
+        private static PropertyInfo _lightingModeProp;
+        private static PropertyInfo _isActiveProp;
+        private static MethodInfo _lightTilesMethod;
+
+        // High-FPS mouse refresh reflection (Terraria.GameInput.PlayerInput + Microsoft.Xna.Framework.Input.Mouse)
+        private static MethodInfo _mouseGetStateMethod;
+        private static PropertyInfo _mouseXProp;
+        private static PropertyInfo _mouseYProp;
+        private static PropertyInfo _mouseScrollProp;
+        private static PropertyInfo _mouseLeftProp;
+        private static PropertyInfo _mouseMidProp;
+        private static PropertyInfo _mouseRightProp;
+        private static PropertyInfo _mouseXb1Prop;
+        private static PropertyInfo _mouseXb2Prop;
+        private static ConstructorInfo _mouseStateCtor;
+        private static FieldInfo _piMouseXField;
+        private static FieldInfo _piMouseYField;
+        private static FieldInfo _piMouseInfoField;
+        private static FieldInfo _piRawMouseScaleField;
+        private static FieldInfo _vecXField;
+        private static FieldInfo _vecYField;
+        private static MethodInfo _piUpdateMainMouseMethod;
+        private static MethodInfo _piCacheMouseForZoomMethod;
+        private static bool _mouseRefreshReady;
+
+        // Tick / lighting cadence state (game thread only)
+        private static uint _lastUpdateCount;
+        private static bool _haveUpdateCount;
+        private static bool _tickRanThisFrame;
+        private static int _prevSkipMode = -1;
+        private static bool _skipNextFrame;
+        private static double _lightCredit = LightingMaxCredit;
+        private static long _lightLastStamp;
+        private static bool _lightStarted;
+
+        // Telemetry & diagnostics
+        private static long _telemetryWindowStart;
+        private static long _drawStartTimestamp;
+        private static long _lastDrawExitTimestamp;
+        private static long _accDrawTicks;
+        private static long _accBetweenTicks;
+        private static long _accPaceTicks;
+        private static int _accDrawSamples;
+        private static int _accBetweenSamples;
+        private static int _accPaceSamples;
+        private static int _renderFrameCount;
+        private static uint _lastTelemetryUpdateCount;
+        private static bool _haveTelemetryUpdateCount;
+        private static long _lastPeriodicDiagTimestamp;
+        private static bool _lastSplashState = true;
+        private static bool _lastMenuState = true;
+        private static int _loggedExceptionCount;
+
+        public static void Install(Assembly terrariaAssembly, RuntimeSettings settings)
+        {
+            _terrariaAssembly = terrariaAssembly;
+            _settings = settings;
+            _interpolation = new InterpolationEngine();
+            _pacer = new FramePacer();
+            _harmony = new Harmony("com.terrariafpsunlocker.hooks");
+
+            try
+            {
+                // Defer patching Terraria.Main until Microsoft.Xna.Framework.Game.BeginRun(),
+                // after Program.SavePath, Terraria.Main..cctor(), GraphicsDevice creation, and
+                // Main.Initialize() have all completed.
+                Type xnaGameType = FindXnaGameType(terrariaAssembly);
+                const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                MethodInfo bootstrapMethod = xnaGameType?.GetMethod("BeginRun", InstanceAny, null, Type.EmptyTypes, null)
+                                             ?? xnaGameType?.GetMethod("Run", InstanceAny, null, Type.EmptyTypes, null)
+                                             ?? xnaGameType?.GetMethod("RunForMilliseconds", InstanceAny);
+
+                if (bootstrapMethod != null)
+                {
+                    _harmony.Patch(
+                        bootstrapMethod,
+                        prefix: new HarmonyMethod(typeof(TerrariaHooks), nameof(GameBeginRunPrefix)));
+                    _settings.HookStatus = $"Waiting for Game.{bootstrapMethod.Name}";
+                    StubLogger.Info($"Deferred Terraria.Main hook installed on {xnaGameType.FullName}.{bootstrapMethod.Name}().");
+                }
+                else
+                {
+                    StubLogger.Warn("Microsoft.Xna.Framework.Game.BeginRun() not found; installing hooks directly.");
+                    InstallMainHooks(null);
+                }
+            }
+            catch (Exception ex)
+            {
+                _settings.HookStatus = "Error: " + ex.Message;
+                StubLogger.Error("Failed to install Terraria bootstrap hook", ex);
+            }
+        }
+
+        private static Type FindXnaGameType(Assembly terrariaAssembly)
+        {
+            try
+            {
+                Assembly xnaGameAsm = Assembly.Load("Microsoft.Xna.Framework.Game, Version=4.0.0.0, Culture=neutral, PublicKeyToken=842cf8be1de50553");
+                Type t = xnaGameAsm?.GetType("Microsoft.Xna.Framework.Game", throwOnError: false);
+                if (t != null) return t;
+            }
+            catch
+            {
+            }
+
+            return terrariaAssembly?.GetType("Microsoft.Xna.Framework.Game", throwOnError: false);
+        }
+
+        private static void GameBeginRunPrefix(object __instance)
+        {
+            if (_mainHooksInstalled) return;
+            InstallMainHooks(__instance?.GetType());
+        }
+
+        private static void InstallMainHooks(Type mainTypeOverride)
+        {
+            if (_mainHooksInstalled || _terrariaAssembly == null) return;
+            _mainHooksInstalled = true;
+
+            try
+            {
+                Type mainType = mainTypeOverride ?? _terrariaAssembly.GetType("Terraria.Main", throwOnError: false);
+                if (mainType == null)
+                {
+                    _settings.HookStatus = "Error: Terraria.Main not found";
+                    StubLogger.Error("Could not locate Terraria.Main in Terraria assembly.");
+                    return;
+                }
+
+                BindReflectionMembers(mainType);
+                BindMouseRefresh(mainType.Assembly);
+                _interpolation.Bind(mainType);
+
+                const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+                MethodInfo mainUpdateMethod = FindGameTimeMethod(mainType, "Update", InstanceAny);
+                if (mainUpdateMethod != null)
+                {
+                    _harmony.Patch(
+                        mainUpdateMethod,
+                        prefix: new HarmonyMethod(typeof(TerrariaHooks), nameof(UpdatePrefix)));
+                }
+
+                MethodInfo doDrawMethod = FindGameTimeMethod(mainType, "DoDraw", InstanceAny)
+                                          ?? FindGameTimeMethod(mainType, "Draw", InstanceAny);
+
+                if (doDrawMethod == null)
+                {
+                    _settings.HookStatus = "Error: DoDraw/Draw not found";
+                    StubLogger.Error("Could not locate Main.DoDraw or Main.Draw.");
+                    return;
+                }
+
+                HarmonyMethod transpiler = (_lightTilesMethod != null && _renderCountField != null && _usingNewLightingProp != null)
+                    ? new HarmonyMethod(typeof(TerrariaHooks), nameof(DoDrawTranspiler))
+                    : null;
+
+                _harmony.Patch(
+                    doDrawMethod,
+                    prefix: new HarmonyMethod(typeof(TerrariaHooks), nameof(PreDraw)),
+                    transpiler: transpiler,
+                    finalizer: new HarmonyMethod(typeof(TerrariaHooks), nameof(PostDrawFinalizer)));
+
+                _telemetryWindowStart = Stopwatch.GetTimestamp();
+                _settings.HookStatus = "Active";
+                StubLogger.Info(
+                    $"TerrariaHighFPS-style hooks installed: update={mainType.Name}.{mainUpdateMethod?.Name}, " +
+                    $"draw={mainType.Name}.{doDrawMethod.Name}, mouseRefresh={_mouseRefreshReady}, " +
+                    $"lightingCadence={transpiler != null}, targetFrameTime={_targetFrameTime:F6}s.");
+            }
+            catch (Exception ex)
+            {
+                _settings.HookStatus = "Error: " + ex.Message;
+                StubLogger.Error("Failed to install Terraria hooks", ex);
+            }
+        }
+
+        public static void Uninstall()
+        {
+            try
+            {
+                _harmony?.UnpatchAll("com.terrariafpsunlocker.hooks");
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                _pacer?.Dispose();
+            }
+            catch
+            {
+            }
+        }
+
+        private static void BindReflectionMembers(Type mainType)
+        {
+            const BindingFlags StaticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+            Type gameType = mainType.BaseType;
+            if (gameType != null)
+            {
+                _isActiveProp = gameType.GetProperty("IsActive", InstanceAny);
+            }
+
+            _frameSkipModeField = mainType.GetField("FrameSkipMode", StaticAny);
+            if (_frameSkipModeField != null && _frameSkipModeField.FieldType.IsEnum)
+            {
+                try
+                {
+                    _frameSkipOffValue = Enum.Parse(_frameSkipModeField.FieldType, "Off", true);
+                }
+                catch
+                {
+                    _frameSkipOffValue = Enum.ToObject(_frameSkipModeField.FieldType, 0);
+                }
+            }
+
+            _updateTimeAccumulatorField = mainType.GetField("UpdateTimeAccumulator", StaticAny);
+            _showSplashField = mainType.GetField("showSplash", StaticAny);
+            _renderCountField = mainType.GetField("renderCount", StaticAny);
+            _gameUpdateCountProp = mainType.GetProperty("GameUpdateCount", StaticAny);
+            _gameUpdateCountField = mainType.GetField("GameUpdateCount", StaticAny) ?? mainType.GetField("_gameUpdateCount", StaticAny);
+
+            FieldInfo targetField = mainType.GetField("TARGET_FRAME_TIME", StaticAny);
+            if (targetField != null && targetField.FieldType == typeof(double))
+            {
+                try
+                {
+                    double val = (double)targetField.GetValue(null);
+                    if (val > 0.001 && val < 0.1) _targetFrameTime = val;
+                }
+                catch
+                {
+                }
+            }
+
+            Type lightingType = mainType.Assembly.GetType("Terraria.Lighting", throwOnError: false);
+            if (lightingType != null)
+            {
+                _usingNewLightingProp = lightingType.GetProperty("UsingNewLighting", StaticAny);
+                _lightingModeProp = lightingType.GetProperty("Mode", StaticAny);
+                foreach (MethodInfo m in lightingType.GetMethods(StaticAny))
+                {
+                    if (m.Name == "LightTiles" && m.GetParameters().Length == 1)
+                    {
+                        _lightTilesMethod = m;
+                        break;
+                    }
+                }
+            }
+        }
+
+        private static void BindMouseRefresh(Assembly terrariaAssembly)
+        {
+            try
+            {
+                const BindingFlags StaticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+                Type piType = terrariaAssembly.GetType("Terraria.GameInput.PlayerInput", throwOnError: false);
+                if (piType == null) return;
+
+                _piMouseXField = piType.GetField("MouseX", StaticAny);
+                _piMouseYField = piType.GetField("MouseY", StaticAny);
+                _piMouseInfoField = piType.GetField("MouseInfo", StaticAny);
+                _piRawMouseScaleField = piType.GetField("RawMouseScale", StaticAny);
+                _piUpdateMainMouseMethod = piType.GetMethod("UpdateMainMouse", StaticAny, null, Type.EmptyTypes, null);
+                _piCacheMouseForZoomMethod = piType.GetMethod("CacheMousePositionForZoom", StaticAny, null, Type.EmptyTypes, null);
+
+                if (_piMouseXField == null || _piMouseYField == null || _piMouseInfoField == null ||
+                    _piRawMouseScaleField == null || _piUpdateMainMouseMethod == null || _piCacheMouseForZoomMethod == null)
+                    return;
+
+                Type vecType = _piRawMouseScaleField.FieldType;
+                _vecXField = vecType.GetField("X", InstanceAny);
+                _vecYField = vecType.GetField("Y", InstanceAny);
+
+                Type mouseStateType = _piMouseInfoField.FieldType;
+                Type mouseType = mouseStateType.Assembly.GetType("Microsoft.Xna.Framework.Input.Mouse", throwOnError: false);
+                _mouseGetStateMethod = mouseType?.GetMethod("GetState", StaticAny, null, Type.EmptyTypes, null);
+
+                _mouseXProp = mouseStateType.GetProperty("X");
+                _mouseYProp = mouseStateType.GetProperty("Y");
+                _mouseScrollProp = mouseStateType.GetProperty("ScrollWheelValue");
+                _mouseLeftProp = mouseStateType.GetProperty("LeftButton");
+                _mouseMidProp = mouseStateType.GetProperty("MiddleButton");
+                _mouseRightProp = mouseStateType.GetProperty("RightButton");
+                _mouseXb1Prop = mouseStateType.GetProperty("XButton1");
+                _mouseXb2Prop = mouseStateType.GetProperty("XButton2");
+
+                foreach (ConstructorInfo ctor in mouseStateType.GetConstructors())
+                {
+                    if (ctor.GetParameters().Length == 8)
+                    {
+                        _mouseStateCtor = ctor;
+                        break;
+                    }
+                }
+
+                _mouseRefreshReady = _mouseGetStateMethod != null && _mouseStateCtor != null &&
+                                     _vecXField != null && _vecYField != null &&
+                                     _mouseXProp != null && _mouseYProp != null && _mouseScrollProp != null &&
+                                     _mouseLeftProp != null && _mouseMidProp != null && _mouseRightProp != null &&
+                                     _mouseXb1Prop != null && _mouseXb2Prop != null;
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn($"Could not bind mouse refresh: {ex.Message}");
+                _mouseRefreshReady = false;
+            }
+        }
+
+        private static MethodInfo FindGameTimeMethod(Type type, string name, BindingFlags flags)
+        {
+            foreach (MethodInfo m in type.GetMethods(flags))
+            {
+                if (m.Name != name) continue;
+                ParameterInfo[] p = m.GetParameters();
+                if (p.Length != 1) continue;
+                Type pt = p[0].ParameterType.IsByRef ? p[0].ParameterType.GetElementType() : p[0].ParameterType;
+                if (pt != null && pt.Name == "GameTime") return m;
+            }
+            return null;
+        }
+
+        private static void UpdatePrefix(object __instance)
+        {
+            if (_settings == null) return;
+
+            if (_isActiveProp != null && __instance != null)
+            {
+                try { _settings.IsGameFocused = (bool)_isActiveProp.GetValue(__instance, null); } catch { }
+            }
+
+            if (IsShowingSplash()) return;
+
+            if (_settings.ForceFrameSkipOff && _frameSkipModeField != null && _frameSkipOffValue != null)
+            {
+                try
+                {
+                    object cur = _frameSkipModeField.GetValue(null);
+                    if (!Equals(cur, _frameSkipOffValue))
+                        _frameSkipModeField.SetValue(null, _frameSkipOffValue);
+                }
+                catch
+                {
+                }
+            }
+
+            // Refresh hardware mouse coordinates before DoUpdate runs so cursor stays responsive
+            // on frames where DoUpdate returns early under FrameSkipMode.Off.
+            if (_mouseRefreshReady && GetFrameSkipModeInt() == 0)
+            {
+                try
+                {
+                    object state = _mouseGetStateMethod.Invoke(null, null);
+                    object old = _piMouseInfoField.GetValue(null);
+                    object rawScale = _piRawMouseScaleField.GetValue(null);
+
+                    int sx = (int)_mouseXProp.GetValue(state, null);
+                    int sy = (int)_mouseYProp.GetValue(state, null);
+                    float rx = (float)_vecXField.GetValue(rawScale);
+                    float ry = (float)_vecYField.GetValue(rawScale);
+
+                    _piMouseXField.SetValue(null, (int)(sx * rx));
+                    _piMouseYField.SetValue(null, (int)(sy * ry));
+
+                    object merged = _mouseStateCtor.Invoke(new[]
+                    {
+                        sx, sy,
+                        _mouseScrollProp.GetValue(old, null),
+                        _mouseLeftProp.GetValue(old, null),
+                        _mouseMidProp.GetValue(old, null),
+                        _mouseRightProp.GetValue(old, null),
+                        _mouseXb1Prop.GetValue(old, null),
+                        _mouseXb2Prop.GetValue(old, null)
+                    });
+                    _piMouseInfoField.SetValue(null, merged);
+                    _piUpdateMainMouseMethod.Invoke(null, null);
+                    _piCacheMouseForZoomMethod.Invoke(null, null);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private static IEnumerable<CodeInstruction> DoDrawTranspiler(IEnumerable<CodeInstruction> instructions, ILGenerator il)
+        {
+            var list = new List<CodeInstruction>(instructions);
+            if (_lightTilesMethod == null) return list;
+
+            // Find Lighting.LightTiles calls not near a `stsfld Main.renderCount` (the 2 renderNow forced passes).
+            int perFrameIndex = -1;
+            int perFrameCount = 0;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var ci = list[i];
+                if (ci.opcode == OpCodes.Call && ci.operand is MethodInfo mi && mi == _lightTilesMethod)
+                {
+                    if (!NearRenderCountStore(list, i, 6))
+                    {
+                        perFrameIndex = i;
+                        perFrameCount++;
+                    }
+                }
+            }
+
+            if (perFrameCount != 1 || perFrameIndex < 0)
+            {
+                StubLogger.Warn($"Lighting cadence transpiler skipped (found {perFrameCount} per-frame LightTiles calls).");
+                return list;
+            }
+
+            MethodInfo shouldRun = typeof(TerrariaHooks).GetMethod(nameof(ShouldRunLightStage), BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo skipStage = typeof(TerrariaHooks).GetMethod(nameof(SkipLightStage), BindingFlags.Static | BindingFlags.NonPublic);
+
+            Label callLight = il.DefineLabel();
+            Label afterLight = il.DefineLabel();
+
+            var original = list[perFrameIndex];
+            original.labels.Add(callLight);
+
+            var next = new CodeInstruction(OpCodes.Nop);
+            next.labels.Add(afterLight);
+
+            var replacement = new List<CodeInstruction>
+            {
+                new CodeInstruction(OpCodes.Call, shouldRun),
+                new CodeInstruction(OpCodes.Brtrue_S, callLight),
+                new CodeInstruction(OpCodes.Pop),
+                new CodeInstruction(OpCodes.Call, skipStage),
+                new CodeInstruction(OpCodes.Br_S, afterLight),
+                original,
+                next
+            };
+
+            list.RemoveAt(perFrameIndex);
+            list.InsertRange(perFrameIndex, replacement);
+            StubLogger.Info("Lighting cadence transpiler patched Main.DoDraw per-frame Lighting.LightTiles call (15 Hz).");
+            return list;
+        }
+
+        private static bool NearRenderCountStore(List<CodeInstruction> list, int at, int window)
+        {
+            int start = Math.Max(0, at - window);
+            int end = Math.Min(list.Count - 1, at + window);
+            for (int i = start; i <= end; i++)
+            {
+                if (list[i].opcode == OpCodes.Stsfld && list[i].operand is FieldInfo fi && fi == _renderCountField)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool ShouldRunLightStage()
+        {
+            if (GetFrameSkipModeInt() != 0 || !IsUsingNewLighting())
+                return true;
+
+            long now = Stopwatch.GetTimestamp();
+            if (_lightStarted)
+                _lightCredit += (now - _lightLastStamp) * LightingStagesPerSecond / Stopwatch.Frequency;
+            _lightStarted = true;
+            _lightLastStamp = now;
+
+            if (_lightCredit > LightingMaxCredit) _lightCredit = LightingMaxCredit;
+            if (_lightCredit < 1.0 || (_tickRanThisFrame && _lightCredit < 2.0))
+                return false;
+
+            _lightCredit -= 1.0;
+            return true;
+        }
+
+        private static void SkipLightStage()
+        {
+            if (_renderCountField != null)
+            {
+                try { _renderCountField.SetValue(null, 99); } catch { }
+            }
+        }
+
+        private static void PreDraw()
+        {
+            long entryNow = Stopwatch.GetTimestamp();
+            if (_lastDrawExitTimestamp != 0)
+            {
+                _accBetweenTicks += entryNow - _lastDrawExitTimestamp;
+                _accBetweenSamples++;
+            }
+
+            bool inSplash = IsShowingSplash();
+            if (_settings != null && _pacer != null && !inSplash)
+            {
+                long beforePace = Stopwatch.GetTimestamp();
+                _pacer.Pace(_settings.GetEffectiveTargetFps());
+                long afterPace = Stopwatch.GetTimestamp();
+                _accPaceTicks += afterPace - beforePace;
+                _accPaceSamples++;
+            }
+
+            _drawStartTimestamp = Stopwatch.GetTimestamp();
+
+            if (_settings == null || _interpolation == null) return;
+
+            if (inSplash)
+            {
+                _lastSplashState = true;
+                return;
+            }
+
+            if (_lastSplashState)
+            {
+                _lastSplashState = false;
+                StubLogger.Info("Splash finished — TerrariaHighFPS-style interpolation active.");
+            }
+
+            // Detect whether a logic tick ran since the last drawn frame via Main.GameUpdateCount.
+            uint updateCount = ReadGameUpdateCount();
+            uint tickDelta = _haveUpdateCount ? updateCount - _lastUpdateCount : 0u;
+            bool tickRan = !_haveUpdateCount || tickDelta != 0u;
+            bool continuous = _haveUpdateCount && tickDelta == 1u;
+            _lastUpdateCount = updateCount;
+            _haveUpdateCount = true;
+            _tickRanThisFrame = tickDelta != 0u;
+
+            int curMode = GetFrameSkipModeInt();
+            if (curMode != _prevSkipMode)
+            {
+                _prevSkipMode = curMode;
+                if (curMode == 0) _skipNextFrame = true;
+            }
+
+            bool inMenu = _interpolation.IsInGameMenu();
+            if (inMenu != _lastMenuState)
+            {
+                _lastMenuState = inMenu;
+                StubLogger.Info($"Menu state changed: gameMenu={inMenu} (targetFps={_settings.GetEffectiveTargetFps()}, lightingMode={ReadLightingMode()}).");
+            }
+            _settings.IsInGameMenu = inMenu;
+
+            if (curMode != 0 || inMenu) return;
+            if (_skipNextFrame) { _skipNextFrame = false; return; }
+
+            // Fraction of the way from the previous tick to the next one, in [0, 1].
+            double accum = ReadUpdateTimeAccumulator();
+            float t = _targetFrameTime > 0.0 ? (float)(accum / _targetFrameTime) : 0f;
+            _interpolation.PreDraw(t, tickRan, continuous, _settings);
+        }
+
+        private static Exception PostDrawFinalizer(Exception __exception)
+        {
+            if (__exception != null && _loggedExceptionCount < 10)
+            {
+                _loggedExceptionCount++;
+                StubLogger.Error("Exception inside DoDraw", __exception);
+            }
+
+            try
+            {
+                _interpolation?.PostDraw();
+            }
+            catch
+            {
+            }
+
+            long now = Stopwatch.GetTimestamp();
+            if (_drawStartTimestamp != 0)
+            {
+                _accDrawTicks += now - _drawStartTimestamp;
+                _accDrawSamples++;
+                _drawStartTimestamp = 0;
+            }
+
+            _renderFrameCount++;
+            UpdateTelemetry();
+            _lastDrawExitTimestamp = Stopwatch.GetTimestamp();
+            return __exception;
+        }
+
+        private static uint ReadGameUpdateCount()
+        {
+            try
+            {
+                if (_gameUpdateCountProp != null) return (uint)_gameUpdateCountProp.GetValue(null, null);
+                if (_gameUpdateCountField != null) return (uint)_gameUpdateCountField.GetValue(null);
+            }
+            catch
+            {
+            }
+            return 0u;
+        }
+
+        private static double ReadUpdateTimeAccumulator()
+        {
+            if (_updateTimeAccumulatorField == null) return 0.0;
+            try { return (double)_updateTimeAccumulatorField.GetValue(null); } catch { return 0.0; }
+        }
+
+        private static int GetFrameSkipModeInt()
+        {
+            if (_frameSkipModeField == null) return 0;
+            try { return Convert.ToInt32(_frameSkipModeField.GetValue(null)); } catch { return 0; }
+        }
+
+        private static bool IsShowingSplash()
+        {
+            if (_showSplashField == null) return false;
+            try { return (bool)_showSplashField.GetValue(null); } catch { return false; }
+        }
+
+        private static bool IsUsingNewLighting()
+        {
+            if (_usingNewLightingProp == null) return false;
+            try { return (bool)_usingNewLightingProp.GetValue(null, null); } catch { return false; }
+        }
+
+        private static string ReadLightingMode()
+        {
+            if (_lightingModeProp == null) return "?";
+            try { return _lightingModeProp.GetValue(null, null)?.ToString() ?? "null"; } catch { return "?"; }
+        }
+
+        private static void UpdateTelemetry()
+        {
+            long now = Stopwatch.GetTimestamp();
+            double elapsed = (now - _telemetryWindowStart) / (double)Stopwatch.Frequency;
+            if (elapsed < 0.25) return;
+
+            uint curUpdateCount = ReadGameUpdateCount();
+            uint updDelta = _haveTelemetryUpdateCount ? curUpdateCount - _lastTelemetryUpdateCount : 0u;
+            _lastTelemetryUpdateCount = curUpdateCount;
+            _haveTelemetryUpdateCount = true;
+
+            _settings.CurrentRenderFps = _renderFrameCount / elapsed;
+            _settings.CurrentUpdateTps = updDelta / elapsed;
+
+            if (_lastPeriodicDiagTimestamp == 0 || (now - _lastPeriodicDiagTimestamp) / (double)Stopwatch.Frequency >= 3.0)
+            {
+                _lastPeriodicDiagTimestamp = now;
+                double ticksToMs = 1000.0 / Stopwatch.Frequency;
+                double drwMs = _accDrawSamples > 0 ? (_accDrawTicks * ticksToMs / _accDrawSamples) : 0;
+                double btwMs = _accBetweenSamples > 0 ? (_accBetweenTicks * ticksToMs / _accBetweenSamples) : 0;
+                double paceMs = _accPaceSamples > 0 ? (_accPaceTicks * ticksToMs / _accPaceSamples) : 0;
+
+                StubLogger.Info(
+                    $"Diag: fps={_settings.CurrentRenderFps:F1}, tps={_settings.CurrentUpdateTps:F1}, " +
+                    $"menu={_settings.IsInGameMenu}, splash={IsShowingSplash()}, frameSkip={GetFrameSkipModeInt()}, " +
+                    $"lighting={ReadLightingMode()}, drw={drwMs:F2}ms, btw={btwMs:F2}ms, pace={paceMs:F2}ms, " +
+                    $"isActive={_settings.IsGameFocused}, target={_settings.GetEffectiveTargetFps()}");
+
+                _accDrawTicks = _accBetweenTicks = _accPaceTicks = 0;
+                _accDrawSamples = _accBetweenSamples = _accPaceSamples = 0;
+            }
+
+            _renderFrameCount = 0;
+            _telemetryWindowStart = now;
+        }
+    }
+}

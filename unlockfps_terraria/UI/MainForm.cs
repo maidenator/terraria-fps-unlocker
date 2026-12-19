@@ -1,0 +1,588 @@
+using System.Diagnostics;
+using unlockfps_terraria.Models;
+using unlockfps_terraria.Services;
+
+namespace unlockfps_terraria.UI;
+
+public sealed class MainForm : Form
+{
+    private readonly ConfigService _configService;
+    private readonly GameLocatorService _gameLocator;
+    private readonly IpcService _ipcService;
+    private readonly ProcessService _processService;
+
+    private readonly MenuStrip _menuStrip;
+    private readonly NumericUpDown _nudFps;
+    private readonly CheckBox _chkUncapped;
+    private readonly TrackBar _tbFps;
+    private readonly Button _btnStart;
+    private readonly Panel _statusDot;
+    private readonly Label _lblStatus;
+    private readonly Label _lblGamePath;
+    private readonly NotifyIcon _notifyIcon;
+    private readonly ToolStripMenuItem _trayStartItem;
+
+    private bool _suppressUiEvents;
+    private bool _allowClose;
+    private bool _trayHintShown;
+
+    public MainForm(
+        ConfigService configService,
+        GameLocatorService gameLocator,
+        IpcService ipcService,
+        ProcessService processService)
+    {
+        _configService = configService;
+        _gameLocator = gameLocator;
+        _ipcService = ipcService;
+        _processService = processService;
+
+        Icon appIcon = AppIconFactory.CreateAppIcon();
+        Icon = appIcon;
+
+        Text = "Terraria FPS Unlocker";
+        FormBorderStyle = FormBorderStyle.FixedSingle;
+        MaximizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(368, 228);
+        Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+
+        // MenuStrip (mirrors genshin-fps-unlock top menu)
+        _menuStrip = new MenuStrip();
+        var optionsMenu = new ToolStripMenuItem("&Options");
+        optionsMenu.DropDownItems.Add("&Settings...", null, (_, _) => OpenSettings());
+        optionsMenu.DropDownItems.Add("Open &Game Folder", null, (_, _) => OpenGameFolder());
+        optionsMenu.DropDownItems.Add("Open Stub &Log", null, (_, _) => OpenStubLog());
+        optionsMenu.DropDownItems.Add(new ToolStripSeparator());
+        optionsMenu.DropDownItems.Add("E&xit", null, (_, _) => ExitApplication());
+
+        var aboutMenu = new ToolStripMenuItem("&About");
+        aboutMenu.Click += (_, _) => ShowAbout();
+
+        _menuStrip.Items.Add(optionsMenu);
+        _menuStrip.Items.Add(aboutMenu);
+        MainMenuStrip = _menuStrip;
+        Controls.Add(_menuStrip);
+
+        int y = 38;
+
+        // Row 1: Set FPS + NumericUpDown + Uncapped
+        var lblFps = new Label
+        {
+            Text = "Target FPS:",
+            Location = new Point(16, y + 3),
+            AutoSize = true
+        };
+        Controls.Add(lblFps);
+
+        _nudFps = new NumericUpDown
+        {
+            Location = new Point(92, y),
+            Size = new Size(76, 23),
+            Minimum = 30,
+            Maximum = 1000,
+            Value = 144
+        };
+        _nudFps.ValueChanged += OnNumericFpsChanged;
+        Controls.Add(_nudFps);
+
+        _chkUncapped = new CheckBox
+        {
+            Text = "Uncapped",
+            Location = new Point(182, y + 2),
+            AutoSize = true
+        };
+        _chkUncapped.CheckedChanged += OnUncappedChanged;
+        Controls.Add(_chkUncapped);
+
+        // Quick FPS presets
+        int presetX = 268;
+        int[] presets = [60, 144, 240];
+        // Place presets nicely right of slider or below
+        y += 32;
+
+        // Row 2: TrackBar slider
+        _tbFps = new TrackBar
+        {
+            Location = new Point(12, y),
+            Size = new Size(344, 42),
+            Minimum = 30,
+            Maximum = 360,
+            TickFrequency = 30,
+            SmallChange = 1,
+            LargeChange = 15,
+            Value = 144
+        };
+        _tbFps.Scroll += OnTrackBarScrolled;
+        Controls.Add(_tbFps);
+
+        y += 42;
+
+        // Quick preset buttons row (60 / 120 / 144 / 165 / 240)
+        int[] quickPresets = [60, 120, 144, 165, 240];
+        int btnW = 62;
+        int gap = 8;
+        int startX = 16;
+        for (int i = 0; i < quickPresets.Length; i++)
+        {
+            int fpsVal = quickPresets[i];
+            var btnPreset = new Button
+            {
+                Text = $"{fpsVal} FPS",
+                Location = new Point(startX + i * (btnW + gap), y),
+                Size = new Size(btnW, 24),
+                FlatStyle = FlatStyle.System
+            };
+            btnPreset.Click += (_, _) => ApplyFpsPreset(fpsVal);
+            Controls.Add(btnPreset);
+        }
+
+        _ = presetX;
+        _ = presets;
+
+        y += 34;
+
+        // Row 3: Telemetry & Status bar
+        _statusDot = new Panel
+        {
+            Location = new Point(18, y + 4),
+            Size = new Size(10, 10),
+            BackColor = Color.Gray
+        };
+        Controls.Add(_statusDot);
+
+        _lblStatus = new Label
+        {
+            Text = "Idle — Ready to launch Terraria",
+            Location = new Point(34, y + 1),
+            Size = new Size(318, 18),
+            AutoEllipsis = true
+        };
+        Controls.Add(_lblStatus);
+
+        y += 22;
+
+        _lblGamePath = new Label
+        {
+            Text = string.Empty,
+            Location = new Point(16, y),
+            Size = new Size(336, 16),
+            ForeColor = SystemColors.GrayText,
+            Font = new Font("Segoe UI", 8F, FontStyle.Regular, GraphicsUnit.Point),
+            AutoEllipsis = true
+        };
+        Controls.Add(_lblGamePath);
+
+        y += 22;
+
+        // Row 4: Start Game button
+        _btnStart = new Button
+        {
+            Text = "Start Game",
+            Location = new Point(16, y),
+            Size = new Size(336, 30),
+            Font = new Font("Segoe UI", 9.5F, FontStyle.Bold, GraphicsUnit.Point)
+        };
+        _btnStart.Click += OnStartButtonClicked;
+        Controls.Add(_btnStart);
+
+        // System Tray NotifyIcon (mirrors genshin-fps-unlock)
+        var trayMenu = new ContextMenuStrip();
+        trayMenu.Items.Add("Show Window", null, (_, _) => RestoreFromTray());
+        _trayStartItem = new ToolStripMenuItem("Start Game", null, (_, _) => OnStartButtonClicked(this, EventArgs.Empty));
+        trayMenu.Items.Add(_trayStartItem);
+        trayMenu.Items.Add("Settings...", null, (_, _) => OpenSettings());
+        trayMenu.Items.Add(new ToolStripSeparator());
+        trayMenu.Items.Add("Exit", null, (_, _) => ExitApplication());
+
+        _notifyIcon = new NotifyIcon
+        {
+            Icon = appIcon,
+            Text = "Terraria FPS Unlocker",
+            ContextMenuStrip = trayMenu,
+            Visible = true
+        };
+        _notifyIcon.DoubleClick += (_, _) => RestoreFromTray();
+
+        // Subscriptions
+        _processService.StateChanged += OnGameStateChanged;
+        _processService.GameExited += OnGameExited;
+        _processService.LaunchFailed += OnLaunchFailed;
+        _ipcService.TelemetryUpdated += OnTelemetryUpdated;
+        _configService.ConfigChanged += _ => BeginInvokeSafe(SyncUiFromConfig);
+
+        Load += OnMainFormLoad;
+        Resize += OnMainFormResize;
+        FormClosing += OnMainFormClosing;
+    }
+
+    private void OnMainFormLoad(object? sender, EventArgs e)
+    {
+        _ipcService.Start();
+
+        // First-run auto-detection (mirrors genshin-fps-unlock SetupForm flow)
+        if (!GameLocatorService.IsValidGamePath(_configService.Config.GamePath))
+        {
+            string? detected = _gameLocator.FindTerrariaExecutable();
+            if (!string.IsNullOrWhiteSpace(detected))
+            {
+                _configService.Update(c => c.GamePath = detected);
+            }
+            else
+            {
+                using var setup = new SetupForm(_configService, _gameLocator);
+                setup.ShowDialog(this);
+            }
+        }
+
+        SyncUiFromConfig();
+
+        if (_configService.Config.StartMinimized)
+        {
+            WindowState = FormWindowState.Minimized;
+            BeginInvoke(() => Hide());
+        }
+
+        if (_configService.Config.AutoStart && GameLocatorService.IsValidGamePath(_configService.Config.GamePath))
+        {
+            BeginInvoke(() => StartGameWithFeedback());
+        }
+    }
+
+    private void SyncUiFromConfig()
+    {
+        _suppressUiEvents = true;
+        try
+        {
+            Config cfg = _configService.Config;
+            _nudFps.Value = Math.Clamp(cfg.FPSTarget, (int)_nudFps.Minimum, (int)_nudFps.Maximum);
+            _tbFps.Value = Math.Clamp(cfg.FPSTarget, _tbFps.Minimum, _tbFps.Maximum);
+            _chkUncapped.Checked = cfg.UncappedFps;
+            _nudFps.Enabled = !cfg.UncappedFps;
+            _tbFps.Enabled = !cfg.UncappedFps;
+
+            _lblGamePath.Text = GameLocatorService.IsValidGamePath(cfg.GamePath)
+                ? $"Game: {cfg.GamePath}"
+                : "Game: Not configured (Options → Settings)";
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+    }
+
+    private void OnNumericFpsChanged(object? sender, EventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        int fps = (int)_nudFps.Value;
+        _suppressUiEvents = true;
+        _tbFps.Value = Math.Clamp(fps, _tbFps.Minimum, _tbFps.Maximum);
+        _suppressUiEvents = false;
+
+        _configService.Update(c =>
+        {
+            c.FPSTarget = fps;
+            c.UncappedFps = false;
+        });
+    }
+
+    private void OnTrackBarScrolled(object? sender, EventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        int fps = _tbFps.Value;
+        _suppressUiEvents = true;
+        _nudFps.Value = fps;
+        _suppressUiEvents = false;
+
+        _configService.Update(c =>
+        {
+            c.FPSTarget = fps;
+            c.UncappedFps = false;
+        });
+    }
+
+    private void OnUncappedChanged(object? sender, EventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        bool uncapped = _chkUncapped.Checked;
+        _nudFps.Enabled = !uncapped;
+        _tbFps.Enabled = !uncapped;
+        _configService.Update(c => c.UncappedFps = uncapped);
+    }
+
+    private void ApplyFpsPreset(int fps)
+    {
+        _configService.Update(c =>
+        {
+            c.UncappedFps = false;
+            c.FPSTarget = fps;
+        });
+        SyncUiFromConfig();
+    }
+
+    private void OnStartButtonClicked(object? sender, EventArgs e)
+    {
+        if (_processService.State == GameRunState.Running)
+        {
+            _processService.FocusGameWindow();
+            return;
+        }
+
+        if (_processService.State == GameRunState.Launching)
+        {
+            return;
+        }
+
+        StartGameWithFeedback();
+    }
+
+    private void StartGameWithFeedback()
+    {
+        string gamePath = _configService.Config.GamePath;
+        if (GameLocatorService.IsValidGamePath(gamePath) && !_processService.IsXnaFrameworkInstalled(gamePath))
+        {
+            string? xnaMsi = _processService.FindXnaInstaller(gamePath);
+            if (!string.IsNullOrEmpty(xnaMsi))
+            {
+                var choice = MessageBox.Show(
+                    this,
+                    "Microsoft XNA Framework 4.0 Redistributable is not installed on this PC. Vanilla Terraria requires it to run.\n\n" +
+                    $"Would you like to run the bundled installer now?\n{xnaMsi}",
+                    "Missing XNA Framework 4.0",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+
+                if (choice == DialogResult.Yes)
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo("msiexec.exe", $"/i \"{xnaMsi}\"") { UseShellExecute = true });
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(this, $"Could not launch XNA installer: {ex.Message}", "Terraria FPS Unlocker", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                }
+            }
+            else
+            {
+                MessageBox.Show(
+                    this,
+                    "Microsoft XNA Framework 4.0 Redistributable is not installed on this PC.\n\n" +
+                    "Please launch Terraria once through Steam (or install xnafx40_redist.msi from your Terraria folder) and try again.",
+                    "Missing XNA Framework 4.0",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+
+            _statusDot.BackColor = Color.Crimson;
+            _lblStatus.Text = "Error — XNA Framework 4.0 not installed";
+            return;
+        }
+
+        var (success, error) = _processService.StartGame();
+        if (!success && !string.IsNullOrWhiteSpace(error))
+        {
+            MessageBox.Show(this, error, "Terraria FPS Unlocker", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void OnLaunchFailed(string errorMessage)
+    {
+        BeginInvokeSafe(() =>
+        {
+            _statusDot.BackColor = Color.Crimson;
+            _lblStatus.Text = "Launch failed — check error dialog / stub log";
+            MessageBox.Show(this, errorMessage, "Terraria FPS Unlocker — Launch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        });
+    }
+
+    private void OnGameStateChanged(GameRunState state)
+    {
+        BeginInvokeSafe(() =>
+        {
+            switch (state)
+            {
+                case GameRunState.Idle:
+                    _btnStart.Text = "Start Game";
+                    _btnStart.Enabled = true;
+                    _trayStartItem.Text = "Start Game";
+                    _statusDot.BackColor = Color.Gray;
+                    _lblStatus.Text = "Idle — Ready to launch Terraria";
+                    _notifyIcon.Text = "Terraria FPS Unlocker (Idle)";
+                    break;
+
+                case GameRunState.Launching:
+                    _btnStart.Text = "Launching Terraria...";
+                    _btnStart.Enabled = false;
+                    _trayStartItem.Text = "Launching...";
+                    _statusDot.BackColor = Color.DodgerBlue;
+                    _lblStatus.Text = "Launching Terraria with runtime FPS hook...";
+                    _notifyIcon.Text = "Terraria FPS Unlocker (Launching)";
+                    break;
+
+                case GameRunState.Running:
+                    _btnStart.Text = "Terraria Running (Focus Window)";
+                    _btnStart.Enabled = true;
+                    _trayStartItem.Text = "Focus Terraria";
+                    _statusDot.BackColor = Color.ForestGreen;
+                    _lblStatus.Text = "Running — Waiting for telemetry...";
+                    _notifyIcon.Text = "Terraria FPS Unlocker (Running)";
+                    break;
+            }
+        });
+    }
+
+    private void OnTelemetryUpdated(TelemetrySnapshot telemetry)
+    {
+        BeginInvokeSafe(() =>
+        {
+            if (_processService.State == GameRunState.Idle) return;
+
+            if (!telemetry.IsConnected)
+            {
+                _statusDot.BackColor = Color.DodgerBlue;
+                _lblStatus.Text = "Running — Connecting IPC...";
+                return;
+            }
+
+            bool isPowerSaving = _configService.Config.UsePowerSave && !telemetry.IsFocused;
+            string modeTag = isPowerSaving ? "Power Save" : "Active";
+            _statusDot.BackColor = telemetry.HookStatus.StartsWith("Error", StringComparison.OrdinalIgnoreCase)
+                ? Color.Crimson
+                : (isPowerSaving ? Color.Goldenrod : Color.ForestGreen);
+
+            _lblStatus.Text = $"{modeTag} — {telemetry.RenderFps:F1} FPS | {telemetry.UpdateTps:F1} TPS";
+
+            string trayText = $"Terraria FPS: {telemetry.RenderFps:F0} FPS | {telemetry.UpdateTps:F0} TPS";
+            _notifyIcon.Text = trayText.Length <= 63 ? trayText : trayText[..63];
+        });
+    }
+
+    private void OnGameExited()
+    {
+        BeginInvokeSafe(() =>
+        {
+            if (_configService.Config.AutoClose)
+            {
+                ExitApplication();
+            }
+        });
+    }
+
+    private void OpenSettings()
+    {
+        using var settingsForm = new SettingsForm(_configService, _gameLocator);
+        if (settingsForm.ShowDialog(this) == DialogResult.OK)
+        {
+            SyncUiFromConfig();
+        }
+    }
+
+    private void OpenGameFolder()
+    {
+        string path = _configService.Config.GamePath;
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+        }
+        else
+        {
+            MessageBox.Show(this, "Game folder not found. Configure Terraria.exe in Settings first.", "Terraria FPS Unlocker", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+    }
+
+    private void OpenStubLog()
+    {
+        string logPath = _processService.StubLogPath;
+        if (File.Exists(logPath))
+        {
+            Process.Start(new ProcessStartInfo("notepad.exe", $"\"{logPath}\"") { UseShellExecute = true });
+        }
+        else
+        {
+            MessageBox.Show(this, "No runtime stub log found yet. Launch Terraria at least once to generate a log.", "Terraria FPS Unlocker", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+    }
+
+    private void ShowAbout()
+    {
+        using var about = new AboutForm();
+        about.ShowDialog(this);
+    }
+
+    private void OnMainFormResize(object? sender, EventArgs e)
+    {
+        if (WindowState == FormWindowState.Minimized)
+        {
+            Hide();
+            if (!_trayHintShown)
+            {
+                _trayHintShown = true;
+                _notifyIcon.ShowBalloonTip(
+                    2000,
+                    "Terraria FPS Unlocker",
+                    "Minimized to system tray. Double-click the icon to restore.",
+                    ToolTipIcon.Info);
+            }
+        }
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    private void OnMainFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (!_allowClose && e.CloseReason == CloseReason.UserClosing && _processService.State != GameRunState.Idle)
+        {
+            var res = MessageBox.Show(
+                this,
+                "Terraria is still running. Closing the unlocker will keep Terraria open with its current FPS setting, or you can minimize to the system tray instead.\n\nClose the unlocker anyway?",
+                "Terraria FPS Unlocker",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+
+            if (res == DialogResult.No)
+            {
+                e.Cancel = true;
+                WindowState = FormWindowState.Minimized;
+                return;
+            }
+        }
+
+        _notifyIcon.Visible = false;
+    }
+
+    private void ExitApplication()
+    {
+        _allowClose = true;
+        _notifyIcon.Visible = false;
+        Close();
+    }
+
+    private void BeginInvokeSafe(Action action)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try
+        {
+            BeginInvoke(action);
+        }
+        catch
+        {
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _notifyIcon.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}

@@ -1,0 +1,24 @@
+# Build results
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Bb]in/
+[Oo]bj/
+out/
+publish/
+
+# Visual Studio / Rider / VS Code
+.vs/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+
+# Embedded build artifacts copied during build
+unlockfps_terraria/Resources/TerrariaFpsStub.exe
+unlockfps_terraria/Resources/0Harmony.dll
+
+# Runtime config & logs
+fps_config.json
+*.log
