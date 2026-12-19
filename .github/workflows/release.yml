@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Extract and validate version from tag
+        id: version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$') {
+            throw "Tag '$tag' is not valid SemVer (expected vX.Y.Z or vX.Y.Z-prerelease)."
+          }
+          $semver = $Matches[1]
+          $baseVersion = ($semver -split '-')[0]
+          $isPrerelease = $semver.Contains('-')
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "semver=$semver" >> $env:GITHUB_OUTPUT
+          "assembly_version=$baseVersion.0" >> $env:GITHUB_OUTPUT
+          "prerelease=$isPrerelease" >> $env:GITHUB_OUTPUT
+          Write-Host "Building version $semver (AssemblyVersion=$baseVersion.0, Prerelease=$isPrerelease)"
+
+      - name: Build TerrariaFpsStub (net48, x86, Release)
+        run: >-
+          dotnet build TerrariaFpsStub\TerrariaFpsStub.csproj
+          -c Release
+          -p:Version=${{ steps.version.outputs.semver }}
+          -p:AssemblyVersion=${{ steps.version.outputs.assembly_version }}
+          -p:FileVersion=${{ steps.version.outputs.assembly_version }}
+
+      - name: Publish unlockfps_terraria (net8.0-windows, Release)
+        run: >-
+          dotnet publish unlockfps_terraria\unlockfps_terraria.csproj
+          -c Release
+          -r win-x64
+          --self-contained false
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:Version=${{ steps.version.outputs.semver }}
+          -p:AssemblyVersion=${{ steps.version.outputs.assembly_version }}
+          -p:FileVersion=${{ steps.version.outputs.assembly_version }}
+          -o out
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash .\out\unlockfps_terraria.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  unlockfps_terraria.exe" | Set-Content -Path .\out\SHA256SUMS.txt -Encoding ascii
+          Get-Content .\out\SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Terraria FPS Unlocker ${{ steps.version.outputs.tag }}
+          prerelease: ${{ steps.version.outputs.prerelease == 'True' }}
+          generate_release_notes: true
+          files: |
+            out/unlockfps_terraria.exe
+            out/SHA256SUMS.txt
