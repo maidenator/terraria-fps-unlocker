@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>unlockfps_terraria</strong><br />
-  A non-destructive Windows FPS unlocker and high-refresh interpolation launcher for <strong>Vanilla Terraria</strong> (Steam / GOG, <code>.NET Framework</code> x86), keeping Steam achievements enabled and never modifying <code>Terraria.exe</code> on disk.
+  A Windows FPS unlocker and high-refresh interpolation launcher for <strong>Vanilla Terraria</strong>
 </p>
 
 ---
