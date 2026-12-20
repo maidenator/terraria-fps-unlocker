@@ -43,6 +43,8 @@ public sealed class SettingsForm : Form
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(460, 345);
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
 
         var tabs = new TabControl
         {

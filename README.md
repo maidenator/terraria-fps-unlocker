@@ -24,11 +24,14 @@
   - Adjust FPS target (30–1000 FPS or Uncapped) and quick presets (60 / 120 / 144 / 165 / 240) live while playing over a named pipe.
   - Real-time `FPS | TPS` readout in both the main window and system tray tooltip.
   - **Power Save** automatically drops FPS when Terraria loses focus.
+  - `Options → Stop Terraria` lets you close the game cleanly from the launcher or tray.
 - **Launcher Utilities**:
   - Automatic Steam (`libraryfolders.vdf`), GOG Galaxy, and common-path detection of `Terraria.exe`.
   - Pre-launch check for Microsoft XNA Framework 4.0 Redistributable with a prompt to run the bundled `xnafx40_redist.msi`.
   - Auto Start, Auto Close on game exit, Start Minimized to tray, Process Priority selector, Popup (Borderless) Window, Custom Resolution & Monitor selector, and extra launch arguments.
-  - Single-instance lock and persistent `fps_config.json`.
+  - Single-instance lock and persistent config at `%LocalAppData%\TerrariaFpsUnlocker\fps_config.json` (a legacy `fps_config.json` next to the executable is migrated automatically; a corrupted config is backed up to `fps_config.json.corrupt.bak`).
+  - `Options → Copy Diagnostics` copies OS/runtime versions, game version, hook status, config and the last stub log lines to the clipboard for bug reports.
+  - Runtime capability checks: an untested Terraria version is logged and shown as a degraded status instead of failing silently.
 
 ---
 
@@ -45,7 +48,7 @@
 
 ## Quick Start
 
-1. Download the latest **`unlockfps_terraria.exe`** from the **Releases** page and place it in its own folder (settings are saved alongside it in `fps_config.json`).
+1. Download the latest **`unlockfps_terraria.exe`** from the **Releases** page and place it in its own folder (settings are stored in `%LocalAppData%\TerrariaFpsUnlocker\fps_config.json`).
 2. Make sure **Steam** is running in the background if you use the Steam version of Terraria.
 3. Run **`unlockfps_terraria.exe`**.
    - On first run, the launcher auto-detects `Terraria.exe` (or prompts you to browse to it).
@@ -57,16 +60,25 @@
 
 ---
 
+## Compatibility & Limitations
+
+- **Tested game version**: Terraria **1.4.6.2** (Steam / GOG). Other versions still launch, but the launcher logs a warning and reports a `degraded` hook status if expected internals are missing.
+- **Vanilla only**: tModLoader and modded Terraria are not supported.
+- **Multiplayer**: the host keeps logic at 60 TPS and only changes rendering, but use on public servers / servers with client checks is at your own risk.
+- **Closing the launcher while playing**: Terraria keeps running with the last pushed settings. You can restart the launcher and it will reconnect to the game over the fixed `terraria_fps_unlocker` pipe to resume live control and telemetry.
+- **No game files are modified**: the runtime stub and Harmony are extracted to `%LocalAppData%\TerrariaFpsUnlocker\runtime\<version>\`.
+
+---
 
 ## How It Works
 
-1. `unlockfps_terraria.exe` extracts the embedded `TerrariaFpsStub.exe` (x86, `.NET 4.8`, stamped with `LARGEADDRESSAWARE` to match `Terraria.exe`'s 4 GB virtual address space) and `0Harmony.dll` to `%TEMP%\TerrariaFpsUnlocker\runtime\`.
+1. `unlockfps_terraria.exe` extracts the embedded `TerrariaFpsStub.exe` (x86, `.NET 4.8`, stamped with `LARGEADDRESSAWARE` to match `Terraria.exe`'s 4 GB virtual address space) and `0Harmony.dll` to `%LocalAppData%\TerrariaFpsUnlocker\runtime\<version>\`.
 2. `TerrariaFpsStub.exe` creates a child `AppDomain` with `ApplicationBase` set to your Terraria folder, registers `AssemblyResolve` for Terraria's embedded libraries (`ReLogic`, `Newtonsoft.Json`, `Steamworks.NET`, etc.), and pre-installs a single Harmony prefix on `Microsoft.Xna.Framework.Game.BeginRun()`.
 3. When `Game.BeginRun()` fires (after `Program.SavePath`, `Terraria.Main..cctor()`, `GraphicsDevice` creation, and `Main.Initialize()` have all completed), the stub installs:
    - `Main.Update` prefix to force `FrameSkipMode.Off` (if enabled) and refresh mouse coordinates on skipped ticks.
    - `Main.DoDraw` prefix/finalizer to pace frames, sample tick positions via `Main.GameUpdateCount`, interpolate entities using `Main.UpdateTimeAccumulator / Main.TARGET_FRAME_TIME`, and safely restore unmodified fields.
    - `Main.DoDraw` IL transpiler to gate the per-frame `Lighting.LightTiles` call to 15 full relights/sec in `Color` lighting mode.
-4. `TerrariaFpsStub` connects back to the launcher over a named pipe (`terraria_fps_unlocker_<pid>`) to receive live config updates and send `FPS | TPS | focus | menu` telemetry every 250 ms.
+4. `TerrariaFpsStub` connects back to the launcher over the named pipe `terraria_fps_unlocker` to receive live config updates and send `FPS | TPS | focus | menu | status` telemetry every 250 ms. The wire format lives in `Shared/IpcProtocol.cs` and is compiled into both sides.
 
 ---
 
@@ -78,27 +90,39 @@ Build.cmd
 
 This builds `TerrariaFpsStub` (`net48`, `x86`, `Release`, `LARGEADDRESSAWARE`), embeds it and `0Harmony.dll` into `unlockfps_terraria`, and publishes a single-file launcher to `.\out\unlockfps_terraria.exe`.
 
-For a normal solution build without publishing:
+To stamp a release version (used by the release workflow):
+
+```cmd
+Build.cmd 1.2.3 1.2.3.0
+```
+
+For a normal solution build and unit tests without publishing:
 
 ```cmd
 dotnet build terraria-fps-unlocker.sln -c Release
+dotnet test terraria-fps-unlocker.sln -c Release
 ```
+
+CI runs build + tests on pushes to `main` and on pull requests (`.github/workflows/ci.yml`); tagged releases (`vX.Y.Z`) run tests, invoke `Build.cmd`, generate a SHA-256 checksum, and publish the GitHub release.
 
 ---
 
 ## Troubleshooting
 
-- **Check the runtime log**: Open **Options → Open Stub Log** (`%TEMP%\TerrariaFpsUnlocker\stub.log`) for startup, hook binding, live `FPS | TPS | drw | btw | pace` timings, and any exception stack traces.
+- **Check the runtime log**: Open **Options → Open Stub Log** (`%LocalAppData%\TerrariaFpsUnlocker\stub.log`) for startup, detected Terraria version, hook binding, capability/degraded warnings, live `FPS | TPS | drw | btw | pace` timings, and any exception stack traces.
+- **Report a bug**: Use **Options → Copy Diagnostics** and paste the result into your issue.
 - **Missing XNA Framework 4.0**: Launch Terraria once through Steam, or accept the launcher's prompt to install `xnafx40_redist.msi` from your Terraria directory.
 - **Steam overlay / achievements**: Keep Steam running before clicking **Start Game** (`SteamAppId=105600` is passed automatically).
 - **Game already running**: Close any existing `Terraria.exe` window before launching through `unlockfps_terraria`.
 - **FPS lower than expected above 60**: Switch in-game **Lighting** to **Color** so the 15 Hz lighting cadence activates, and verify **Frame Skip** is **Off**.
+- **Status shows `Active (degraded: ...)`**: A game update may have changed Terraria internals. Check the stub log and open an issue with **Copy Diagnostics** output.
 
 ---
 
 ## Credits
 
 - [High FPS Support (tModLoader)](https://steamcommunity.com/sharedfiles/filedetails/?id=3119712528): original tModLoader mod.
+- [Lib.Harmony](https://github.com/pardeike/Harmony): runtime patching library (see `THIRD-PARTY-NOTICES.md`).
 
 ---
 

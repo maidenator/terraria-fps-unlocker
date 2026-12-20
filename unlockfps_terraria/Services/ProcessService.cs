@@ -21,7 +21,8 @@ public sealed class ProcessService : IDisposable
     private GameRunState _state = GameRunState.Idle;
 
     public GameRunState State => _state;
-    public string StubLogPath => Path.Combine(Path.GetTempPath(), "TerrariaFpsUnlocker", "stub.log");
+    public string StubLogPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaFpsUnlocker", "stub.log");
 
     public event Action<GameRunState>? StateChanged;
     public event Action? GameExited;
@@ -93,15 +94,17 @@ public sealed class ProcessService : IDisposable
         }
 
         string gameDir = Path.GetDirectoryName(cfg.GamePath) ?? AppContext.BaseDirectory;
-        string arguments = BuildStubArguments(cfg, _ipcService.PipeName);
 
         var psi = new ProcessStartInfo
         {
             FileName = stubExePath,
-            Arguments = arguments,
             WorkingDirectory = gameDir,
             UseShellExecute = false
         };
+        foreach (string arg in BuildStubArgumentList(cfg, _ipcService.PipeName))
+        {
+            psi.ArgumentList.Add(arg);
+        }
 
         // Ensure Steam Terraria initializes Steamworks directly without Steam restarting Terraria.exe outside the stub
         psi.Environment["SteamAppId"] = "105600";
@@ -332,7 +335,10 @@ public sealed class ProcessService : IDisposable
 
     private static string ExtractEmbeddedStubFiles()
     {
-        string runtimeDir = Path.Combine(Path.GetTempPath(), "TerrariaFpsUnlocker", "runtime");
+        string version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "dev";
+        string runtimeBase = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaFpsUnlocker", "runtime");
+        string runtimeDir = Path.Combine(runtimeBase, version);
         Directory.CreateDirectory(runtimeDir);
 
         string stubExePath = Path.Combine(runtimeDir, "TerrariaFpsStub.exe");
@@ -377,33 +383,103 @@ public sealed class ProcessService : IDisposable
             }
         }
 
-        File.WriteAllBytes(targetPath, payload);
+        // Write atomically so a partially written stub is never executed.
+        string tempPath = targetPath + ".tmp";
+        File.WriteAllBytes(tempPath, payload);
+        File.Move(tempPath, targetPath, overwrite: true);
     }
 
-    private static string BuildStubArguments(Config cfg, string pipeName)
+    internal static List<string> BuildStubArgumentList(Config cfg, string pipeName)
     {
-        var sb = new StringBuilder();
-        sb.Append("--game ").Append(QuoteArg(cfg.GamePath)).Append(' ');
-        sb.Append("--pipe ").Append(QuoteArg(pipeName)).Append(' ');
-        sb.Append("--fps ").Append(cfg.EffectiveConfiguredFps.ToString(CultureInfo.InvariantCulture)).Append(' ');
-        sb.Append("--powersave ").Append(cfg.UsePowerSave ? '1' : '0').Append(' ');
-        sb.Append("--powersavefps ").Append(cfg.PowerSaveFps.ToString(CultureInfo.InvariantCulture)).Append(' ');
-        sb.Append("--interp ").Append(cfg.EnableInterpolation ? '1' : '0').Append(' ');
-        sb.Append("--interp-ent ").Append(cfg.InterpolateEntities ? '1' : '0').Append(' ');
-        sb.Append("--interp-gore ").Append(cfg.InterpolateGore ? '1' : '0').Append(' ');
-        sb.Append("--frameskip-off ").Append(cfg.ForceFrameSkipOff ? '1' : '0');
+        var args = new List<string>
+        {
+            "--game", cfg.GamePath,
+            "--pipe", pipeName,
+            "--fps", cfg.EffectiveConfiguredFps.ToString(CultureInfo.InvariantCulture),
+            "--powersave", cfg.UsePowerSave ? "1" : "0",
+            "--powersavefps", cfg.PowerSaveFps.ToString(CultureInfo.InvariantCulture),
+            "--interp", cfg.EnableInterpolation ? "1" : "0",
+            "--interp-ent", cfg.InterpolateEntities ? "1" : "0",
+            "--interp-gore", cfg.InterpolateGore ? "1" : "0",
+            "--frameskip-off", cfg.ForceFrameSkipOff ? "1" : "0"
+        };
 
         if (!string.IsNullOrWhiteSpace(cfg.AdditionalCommandLine))
         {
-            sb.Append(" -- ").Append(cfg.AdditionalCommandLine.Trim());
+            args.Add("--");
+            args.AddRange(SplitCommandLine(cfg.AdditionalCommandLine));
         }
 
-        return sb.ToString();
+        return args;
     }
 
-    private static string QuoteArg(string value)
+    /// <summary>
+    /// Splits a Windows-style command line into arguments, honoring double quotes and
+    /// backslash-escaped quotes. Keeps user-supplied extra launch arguments intact.
+    /// </summary>
+    internal static List<string> SplitCommandLine(string commandLine)
     {
-        return "\"" + value.Replace("\"", "\\\"") + "\"";
+        var args = new List<string>();
+        if (string.IsNullOrWhiteSpace(commandLine)) return args;
+
+        var current = new StringBuilder();
+        bool inQuotes = false;
+        bool hasToken = false;
+
+        for (int i = 0; i < commandLine.Length; i++)
+        {
+            char c = commandLine[i];
+            if (c == '\\')
+            {
+                int slashCount = 1;
+                while (i + 1 < commandLine.Length && commandLine[i + 1] == '\\')
+                {
+                    slashCount++;
+                    i++;
+                }
+
+                if (i + 1 < commandLine.Length && commandLine[i + 1] == '"')
+                {
+                    current.Append('\\', slashCount / 2);
+                    if (slashCount % 2 == 1)
+                    {
+                        current.Append('"');
+                        i++;
+                    }
+                    hasToken = true;
+                }
+                else
+                {
+                    current.Append('\\', slashCount);
+                    hasToken = true;
+                }
+            }
+            else if (c == '"')
+            {
+                inQuotes = !inQuotes;
+                hasToken = true;
+            }
+            else if (char.IsWhiteSpace(c) && !inQuotes)
+            {
+                if (hasToken)
+                {
+                    args.Add(current.ToString());
+                    current.Clear();
+                    hasToken = false;
+                }
+            }
+            else
+            {
+                current.Append(c);
+                hasToken = true;
+            }
+        }
+
+        if (hasToken)
+        {
+            args.Add(current.ToString());
+        }
+        return args;
     }
 
     public void Dispose()

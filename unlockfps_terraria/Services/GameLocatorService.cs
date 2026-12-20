@@ -123,24 +123,31 @@ public sealed class GameLocatorService
 
     private static IEnumerable<string> ParseSteamLibraryFolders(string vdfPath)
     {
-        var results = new List<string>();
         try
         {
-            string text = File.ReadAllText(vdfPath);
-            foreach (Match match in SteamLibraryPathRegex.Matches(text))
-            {
-                if (match.Groups.Count > 1)
-                {
-                    string raw = match.Groups[1].Value.Replace(@"\\", @"\");
-                    if (!string.IsNullOrWhiteSpace(raw))
-                    {
-                        results.Add(raw);
-                    }
-                }
-            }
+            return ParseSteamLibraryFoldersContent(File.ReadAllText(vdfPath));
         }
         catch
         {
+            return Array.Empty<string>();
+        }
+    }
+
+    internal static IReadOnlyList<string> ParseSteamLibraryFoldersContent(string text)
+    {
+        var results = new List<string>();
+        if (string.IsNullOrEmpty(text)) return results;
+
+        foreach (Match match in SteamLibraryPathRegex.Matches(text))
+        {
+            if (match.Groups.Count > 1)
+            {
+                string raw = match.Groups[1].Value.Replace(@"\\", @"\");
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    results.Add(raw);
+                }
+            }
         }
         return results;
     }

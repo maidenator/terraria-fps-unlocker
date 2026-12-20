@@ -1,0 +1,81 @@
+using System.Text.Json;
+using unlockfps_terraria.Models;
+using unlockfps_terraria.Services;
+using Xunit;
+
+namespace TerrariaFpsUnlocker.Tests;
+
+public sealed class ConfigServiceTests : IDisposable
+{
+    private readonly string _tempDir;
+
+    public ConfigServiceTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), "TerrariaFpsUnlockerTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_tempDir);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_tempDir, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public void Load_WhenMissing_CreatesDefaultConfigFile()
+    {
+        using var service = new ConfigService(_tempDir);
+
+        Assert.True(File.Exists(service.ConfigPath));
+        Assert.Equal(144, service.Config.FPSTarget);
+        Assert.Null(service.LastSaveError);
+    }
+
+    [Fact]
+    public void Update_NotifiesImmediatelyAndPersistsOnFlush()
+    {
+        using var service = new ConfigService(_tempDir);
+        Config? notified = null;
+        service.ConfigChanged += cfg => notified = cfg;
+
+        service.Update(c => c.FPSTarget = 240);
+
+        Assert.NotNull(notified);
+        Assert.Equal(240, notified!.FPSTarget);
+        Assert.Equal(240, service.Config.FPSTarget);
+
+        service.Flush();
+
+        using var reloaded = new ConfigService(_tempDir);
+        Assert.Equal(240, reloaded.Config.FPSTarget);
+    }
+
+    [Fact]
+    public void Update_DebouncesDiskWrites()
+    {
+        using var service = new ConfigService(_tempDir);
+        service.Update(c => c.FPSTarget = 200);
+
+        // Disk write is delayed (~400 ms), so it is not persisted immediately.
+        string json = File.ReadAllText(service.ConfigPath);
+        Config onDisk = JsonSerializer.Deserialize<Config>(json)!;
+        Assert.Equal(144, onDisk.FPSTarget);
+
+        service.Flush();
+        onDisk = JsonSerializer.Deserialize<Config>(File.ReadAllText(service.ConfigPath))!;
+        Assert.Equal(200, onDisk.FPSTarget);
+    }
+
+    [Fact]
+    public void CorruptConfig_IsBackedUpAndDefaultsAreRestored()
+    {
+        string path = Path.Combine(_tempDir, "fps_config.json");
+        File.WriteAllText(path, "{ this is not valid json");
+
+        using var service = new ConfigService(_tempDir);
+
+        Assert.Equal(144, service.Config.FPSTarget);
+        Assert.True(File.Exists(path + ".corrupt.bak"));
+        Assert.Contains("not valid json", File.ReadAllText(path + ".corrupt.bak"));
+        Assert.EndsWith("fps_config.json", service.ConfigPath, StringComparison.OrdinalIgnoreCase);
+    }
+}

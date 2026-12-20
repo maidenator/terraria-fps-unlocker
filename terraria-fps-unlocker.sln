@@ -9,6 +9,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "unlockfps_terraria", "unloc
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TerrariaFpsStub", "TerrariaFpsStub\TerrariaFpsStub.csproj", "{B4C52E10-7A4F-4E2A-9D1A-2B9E44B10002}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TerrariaFpsUnlocker.Tests", "tests\TerrariaFpsUnlocker.Tests\TerrariaFpsUnlocker.Tests.csproj", "{B4C52E10-7A4F-4E2A-9D1A-2B9E44B10003}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -23,6 +25,10 @@ Global
 		{B4C52E10-7A4F-4E2A-9D1A-2B9E44B10002}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{B4C52E10-7A4F-4E2A-9D1A-2B9E44B10002}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{B4C52E10-7A4F-4E2A-9D1A-2B9E44B10002}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C52E10-7A4F-4E2A-9D1A-2B9E44B10003}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C52E10-7A4F-4E2A-9D1A-2B9E44B10003}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C52E10-7A4F-4E2A-9D1A-2B9E44B10003}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C52E10-7A4F-4E2A-9D1A-2B9E44B10003}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
