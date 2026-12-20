@@ -21,6 +21,7 @@ namespace TerrariaFpsStub
         private const double DefaultTargetFrameTime = 1.0 / 60.0;
         private const double LightingStagesPerSecond = 15.0 * 4.0; // 15 full 4-stage relights/sec (vanilla rate)
         private const double LightingMaxCredit = 4.0;
+        private const string SupportedTerrariaVersion = "1.4.6.2";
 
         private static Harmony _harmony;
         private static Assembly _terrariaAssembly;
@@ -28,6 +29,10 @@ namespace TerrariaFpsStub
         private static InterpolationEngine _interpolation;
         private static FramePacer _pacer;
         private static bool _mainHooksInstalled;
+        private static bool _interpolationCoreBound;
+        private static bool _lightingCadencePatched;
+        private static string _detectedGameVersion = "unknown";
+        private static bool _versionSupported;
 
         // Cached reflection members
         private static double _targetFrameTime = DefaultTargetFrameTime;
@@ -42,6 +47,13 @@ namespace TerrariaFpsStub
         private static PropertyInfo _lightingModeProp;
         private static PropertyInfo _isActiveProp;
         private static MethodInfo _lightTilesMethod;
+
+        // Compiled hot-path getters (avoid per-frame FieldInfo.GetValue reflection)
+        private static Func<int> _getFrameSkipMode;
+        private static Func<double> _getUpdateTimeAccumulator;
+        private static Func<uint> _getGameUpdateCount;
+        private static Func<bool> _getShowSplash;
+        private static Func<bool> _getUsingNewLighting;
 
         // High-FPS mouse refresh reflection (Terraria.GameInput.PlayerInput + Microsoft.Xna.Framework.Input.Mouse)
         private static MethodInfo _mouseGetStateMethod;
@@ -92,13 +104,26 @@ namespace TerrariaFpsStub
         private static bool _lastMenuState = true;
         private static int _loggedExceptionCount;
 
-        public static void Install(Assembly terrariaAssembly, RuntimeSettings settings)
+        public static void Install(Assembly terrariaAssembly, RuntimeSettings settings, string gamePath)
         {
             _terrariaAssembly = terrariaAssembly;
             _settings = settings;
             _interpolation = new InterpolationEngine();
             _pacer = new FramePacer();
             _harmony = new Harmony("com.terrariafpsunlocker.hooks");
+
+            _detectedGameVersion = ReadGameVersion(gamePath);
+            _versionSupported = IsSupportedVersion(_detectedGameVersion);
+            if (_versionSupported)
+            {
+                StubLogger.Info($"Terraria version '{_detectedGameVersion}' matches tested version {SupportedTerrariaVersion}.");
+            }
+            else
+            {
+                StubLogger.Warn(
+                    $"Terraria version '{_detectedGameVersion}' has not been tested with this unlocker (tested: {SupportedTerrariaVersion}). " +
+                    "Continuing with capability detection; some features may be unavailable.");
+            }
 
             try
             {
@@ -147,6 +172,37 @@ namespace TerrariaFpsStub
             return terrariaAssembly?.GetType("Microsoft.Xna.Framework.Game", throwOnError: false);
         }
 
+        private static string ReadGameVersion(string gamePath)
+        {
+            try
+            {
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(gamePath);
+                if (!string.IsNullOrWhiteSpace(info.FileVersion)) return info.FileVersion.Trim();
+                if (!string.IsNullOrWhiteSpace(info.ProductVersion)) return info.ProductVersion.Trim();
+            }
+            catch
+            {
+            }
+            return "unknown";
+        }
+
+        private static string NormalizeVersion(string version)
+        {
+            if (string.IsNullOrWhiteSpace(version)) return string.Empty;
+            string v = version.Trim();
+            if (v.StartsWith("v", StringComparison.OrdinalIgnoreCase)) v = v.Substring(1);
+            int space = v.IndexOf(' ');
+            if (space > 0) v = v.Substring(0, space);
+            return v;
+        }
+
+        private static bool IsSupportedVersion(string version)
+        {
+            string v = NormalizeVersion(version);
+            return v == SupportedTerrariaVersion ||
+                   v.StartsWith(SupportedTerrariaVersion + ".", StringComparison.Ordinal);
+        }
+
         private static void GameBeginRunPrefix(object __instance)
         {
             if (_mainHooksInstalled) return;
@@ -172,6 +228,17 @@ namespace TerrariaFpsStub
                 BindMouseRefresh(mainType.Assembly);
                 _interpolation.Bind(mainType);
 
+                var warnings = new List<string>();
+                if (!_versionSupported)
+                    warnings.Add($"untested Terraria version {_detectedGameVersion}");
+
+                bool hasUpdateCount = _getGameUpdateCount != null || _gameUpdateCountProp != null || _gameUpdateCountField != null;
+                bool hasAccumulator = _getUpdateTimeAccumulator != null || _updateTimeAccumulatorField != null;
+                _interpolationCoreBound = hasUpdateCount && hasAccumulator;
+                if (!hasUpdateCount) warnings.Add("GameUpdateCount not found, interpolation disabled");
+                if (!hasAccumulator) warnings.Add("UpdateTimeAccumulator not found, interpolation disabled");
+                if (_interpolationCoreBound && !_interpolation.IsBound) warnings.Add("no entity pools bound, interpolation disabled");
+
                 const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
                 MethodInfo mainUpdateMethod = FindGameTimeMethod(mainType, "Update", InstanceAny);
@@ -195,19 +262,28 @@ namespace TerrariaFpsStub
                 HarmonyMethod transpiler = (_lightTilesMethod != null && _renderCountField != null && _usingNewLightingProp != null)
                     ? new HarmonyMethod(typeof(TerrariaHooks), nameof(DoDrawTranspiler))
                     : null;
+                if (transpiler == null) warnings.Add("lighting cadence unavailable");
 
+                _lightingCadencePatched = false;
                 _harmony.Patch(
                     doDrawMethod,
                     prefix: new HarmonyMethod(typeof(TerrariaHooks), nameof(PreDraw)),
                     transpiler: transpiler,
                     finalizer: new HarmonyMethod(typeof(TerrariaHooks), nameof(PostDrawFinalizer)));
 
+                if (transpiler != null && !_lightingCadencePatched)
+                    warnings.Add("lighting cadence unavailable, LightTiles IL did not match");
+
                 _telemetryWindowStart = Stopwatch.GetTimestamp();
-                _settings.HookStatus = "Active";
+                _settings.HookStatus = warnings.Count == 0
+                    ? "Active"
+                    : "Active (degraded: " + string.Join("; ", warnings) + ")";
+
                 StubLogger.Info(
                     $"TerrariaHighFPS-style hooks installed: update={mainType.Name}.{mainUpdateMethod?.Name}, " +
                     $"draw={mainType.Name}.{doDrawMethod.Name}, mouseRefresh={_mouseRefreshReady}, " +
-                    $"lightingCadence={transpiler != null}, targetFrameTime={_targetFrameTime:F6}s.");
+                    $"lightingCadence={_lightingCadencePatched}, interpolationCore={_interpolationCoreBound}, " +
+                    $"targetFrameTime={_targetFrameTime:F6}s, status='{_settings.HookStatus}'.");
             }
             catch (Exception ex)
             {
@@ -291,6 +367,39 @@ namespace TerrariaFpsStub
                         break;
                     }
                 }
+            }
+
+            _getFrameSkipMode = null;
+            if (_frameSkipModeField != null && _frameSkipModeField.FieldType.IsEnum &&
+                Enum.GetUnderlyingType(_frameSkipModeField.FieldType) == typeof(int))
+            {
+                _getFrameSkipMode = BuildStaticFieldGetter<int>(_frameSkipModeField);
+            }
+
+            _getUpdateTimeAccumulator = _updateTimeAccumulatorField != null && _updateTimeAccumulatorField.FieldType == typeof(double)
+                ? BuildStaticFieldGetter<double>(_updateTimeAccumulatorField)
+                : null;
+
+            _getGameUpdateCount = null;
+            if (_gameUpdateCountProp != null && _gameUpdateCountProp.PropertyType == typeof(uint))
+            {
+                MethodInfo getter = _gameUpdateCountProp.GetGetMethod(true);
+                if (getter != null) _getGameUpdateCount = BuildStaticMethodGetter<uint>(getter);
+            }
+            if (_getGameUpdateCount == null && _gameUpdateCountField != null && _gameUpdateCountField.FieldType == typeof(uint))
+            {
+                _getGameUpdateCount = BuildStaticFieldGetter<uint>(_gameUpdateCountField);
+            }
+
+            _getShowSplash = _showSplashField != null && _showSplashField.FieldType == typeof(bool)
+                ? BuildStaticFieldGetter<bool>(_showSplashField)
+                : null;
+
+            _getUsingNewLighting = null;
+            if (_usingNewLightingProp != null && _usingNewLightingProp.PropertyType == typeof(bool))
+            {
+                MethodInfo getter = _usingNewLightingProp.GetGetMethod(true);
+                if (getter != null) _getUsingNewLighting = BuildStaticMethodGetter<bool>(getter);
             }
         }
 
@@ -481,6 +590,7 @@ namespace TerrariaFpsStub
 
             list.RemoveAt(perFrameIndex);
             list.InsertRange(perFrameIndex, replacement);
+            _lightingCadencePatched = true;
             StubLogger.Info("Lighting cadence transpiler patched Main.DoDraw per-frame Lighting.LightTiles call (15 Hz).");
             return list;
         }
@@ -585,6 +695,7 @@ namespace TerrariaFpsStub
 
             if (curMode != 0 || inMenu) return;
             if (_skipNextFrame) { _skipNextFrame = false; return; }
+            if (!_interpolationCoreBound) return;
 
             // Fraction of the way from the previous tick to the next one, in [0, 1].
             double accum = ReadUpdateTimeAccumulator();
@@ -622,10 +733,45 @@ namespace TerrariaFpsStub
             return __exception;
         }
 
+        private static Func<T> BuildStaticFieldGetter<T>(FieldInfo field)
+        {
+            try
+            {
+                var dm = new DynamicMethod("GetStatic_" + field.Name, typeof(T), Type.EmptyTypes, field.DeclaringType.Module, true);
+                var il = dm.GetILGenerator();
+                il.Emit(OpCodes.Ldsfld, field);
+                il.Emit(OpCodes.Ret);
+                return (Func<T>)dm.CreateDelegate(typeof(Func<T>));
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn($"Falling back to reflection for static field '{field.Name}': {ex.Message}");
+                return null;
+            }
+        }
+
+        private static Func<T> BuildStaticMethodGetter<T>(MethodInfo getter)
+        {
+            try
+            {
+                var dm = new DynamicMethod("GetStatic_" + getter.Name, typeof(T), Type.EmptyTypes, getter.DeclaringType.Module, true);
+                var il = dm.GetILGenerator();
+                il.Emit(OpCodes.Call, getter);
+                il.Emit(OpCodes.Ret);
+                return (Func<T>)dm.CreateDelegate(typeof(Func<T>));
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn($"Falling back to reflection for static getter '{getter.Name}': {ex.Message}");
+                return null;
+            }
+        }
+
         private static uint ReadGameUpdateCount()
         {
             try
             {
+                if (_getGameUpdateCount != null) return _getGameUpdateCount();
                 if (_gameUpdateCountProp != null) return (uint)_gameUpdateCountProp.GetValue(null, null);
                 if (_gameUpdateCountField != null) return (uint)_gameUpdateCountField.GetValue(null);
             }
@@ -637,26 +783,54 @@ namespace TerrariaFpsStub
 
         private static double ReadUpdateTimeAccumulator()
         {
-            if (_updateTimeAccumulatorField == null) return 0.0;
-            try { return (double)_updateTimeAccumulatorField.GetValue(null); } catch { return 0.0; }
+            try
+            {
+                if (_getUpdateTimeAccumulator != null) return _getUpdateTimeAccumulator();
+                if (_updateTimeAccumulatorField != null) return (double)_updateTimeAccumulatorField.GetValue(null);
+            }
+            catch
+            {
+            }
+            return 0.0;
         }
 
         private static int GetFrameSkipModeInt()
         {
-            if (_frameSkipModeField == null) return 0;
-            try { return Convert.ToInt32(_frameSkipModeField.GetValue(null)); } catch { return 0; }
+            try
+            {
+                if (_getFrameSkipMode != null) return _getFrameSkipMode();
+                if (_frameSkipModeField != null) return Convert.ToInt32(_frameSkipModeField.GetValue(null));
+            }
+            catch
+            {
+            }
+            return 0;
         }
 
         private static bool IsShowingSplash()
         {
-            if (_showSplashField == null) return false;
-            try { return (bool)_showSplashField.GetValue(null); } catch { return false; }
+            try
+            {
+                if (_getShowSplash != null) return _getShowSplash();
+                if (_showSplashField != null) return (bool)_showSplashField.GetValue(null);
+            }
+            catch
+            {
+            }
+            return false;
         }
 
         private static bool IsUsingNewLighting()
         {
-            if (_usingNewLightingProp == null) return false;
-            try { return (bool)_usingNewLightingProp.GetValue(null, null); } catch { return false; }
+            try
+            {
+                if (_getUsingNewLighting != null) return _getUsingNewLighting();
+                if (_usingNewLightingProp != null) return (bool)_usingNewLightingProp.GetValue(null, null);
+            }
+            catch
+            {
+            }
+            return false;
         }
 
         private static string ReadLightingMode()

@@ -1,6 +1,9 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using unlockfps_terraria.Models;
 using unlockfps_terraria.Services;
+using unlockfps_terraria.Utility;
 
 namespace unlockfps_terraria.UI;
 
@@ -21,10 +24,13 @@ public sealed class MainForm : Form
     private readonly Label _lblGamePath;
     private readonly NotifyIcon _notifyIcon;
     private readonly ToolStripMenuItem _trayStartItem;
+    private readonly ToolStripMenuItem _trayStopItem;
+    private readonly ToolStripMenuItem _stopGameItem;
 
     private bool _suppressUiEvents;
     private bool _allowClose;
     private bool _trayHintShown;
+    private string? _lastShownSaveError;
 
     public MainForm(
         ConfigService configService,
@@ -46,6 +52,8 @@ public sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(368, 228);
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
 
         // MenuStrip (mirrors genshin-fps-unlock top menu)
         _menuStrip = new MenuStrip();
@@ -53,6 +61,10 @@ public sealed class MainForm : Form
         optionsMenu.DropDownItems.Add("&Settings...", null, (_, _) => OpenSettings());
         optionsMenu.DropDownItems.Add("Open &Game Folder", null, (_, _) => OpenGameFolder());
         optionsMenu.DropDownItems.Add("Open Stub &Log", null, (_, _) => OpenStubLog());
+        optionsMenu.DropDownItems.Add("Copy &Diagnostics", null, (_, _) => CopyDiagnostics());
+        optionsMenu.DropDownItems.Add(new ToolStripSeparator());
+        _stopGameItem = new ToolStripMenuItem("S&top Terraria", null, (_, _) => _processService.StopGame()) { Enabled = false };
+        optionsMenu.DropDownItems.Add(_stopGameItem);
         optionsMenu.DropDownItems.Add(new ToolStripSeparator());
         optionsMenu.DropDownItems.Add("E&xit", null, (_, _) => ExitApplication());
 
@@ -95,22 +107,18 @@ public sealed class MainForm : Form
         _chkUncapped.CheckedChanged += OnUncappedChanged;
         Controls.Add(_chkUncapped);
 
-        // Quick FPS presets
-        int presetX = 268;
-        int[] presets = [60, 144, 240];
-        // Place presets nicely right of slider or below
         y += 32;
 
-        // Row 2: TrackBar slider
+        // Row 2: TrackBar slider (same 30-1000 range as the numeric box)
         _tbFps = new TrackBar
         {
             Location = new Point(12, y),
             Size = new Size(344, 42),
             Minimum = 30,
-            Maximum = 360,
-            TickFrequency = 30,
+            Maximum = 1000,
+            TickFrequency = 60,
             SmallChange = 1,
-            LargeChange = 15,
+            LargeChange = 30,
             Value = 144
         };
         _tbFps.Scroll += OnTrackBarScrolled;
@@ -136,9 +144,6 @@ public sealed class MainForm : Form
             btnPreset.Click += (_, _) => ApplyFpsPreset(fpsVal);
             Controls.Add(btnPreset);
         }
-
-        _ = presetX;
-        _ = presets;
 
         y += 34;
 
@@ -191,6 +196,8 @@ public sealed class MainForm : Form
         trayMenu.Items.Add("Show Window", null, (_, _) => RestoreFromTray());
         _trayStartItem = new ToolStripMenuItem("Start Game", null, (_, _) => OnStartButtonClicked(this, EventArgs.Empty));
         trayMenu.Items.Add(_trayStartItem);
+        _trayStopItem = new ToolStripMenuItem("Stop Terraria", null, (_, _) => _processService.StopGame()) { Enabled = false };
+        trayMenu.Items.Add(_trayStopItem);
         trayMenu.Items.Add("Settings...", null, (_, _) => OpenSettings());
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Exit", null, (_, _) => ExitApplication());
@@ -210,6 +217,7 @@ public sealed class MainForm : Form
         _processService.LaunchFailed += OnLaunchFailed;
         _ipcService.TelemetryUpdated += OnTelemetryUpdated;
         _configService.ConfigChanged += _ => BeginInvokeSafe(SyncUiFromConfig);
+        _configService.SaveFailed += OnConfigSaveFailed;
 
         Load += OnMainFormLoad;
         Resize += OnMainFormResize;
@@ -407,6 +415,8 @@ public sealed class MainForm : Form
                     _btnStart.Text = "Start Game";
                     _btnStart.Enabled = true;
                     _trayStartItem.Text = "Start Game";
+                    _stopGameItem.Enabled = false;
+                    _trayStopItem.Enabled = false;
                     _statusDot.BackColor = Color.Gray;
                     _lblStatus.Text = "Idle — Ready to launch Terraria";
                     _notifyIcon.Text = "Terraria FPS Unlocker (Idle)";
@@ -416,6 +426,8 @@ public sealed class MainForm : Form
                     _btnStart.Text = "Launching Terraria...";
                     _btnStart.Enabled = false;
                     _trayStartItem.Text = "Launching...";
+                    _stopGameItem.Enabled = true;
+                    _trayStopItem.Enabled = true;
                     _statusDot.BackColor = Color.DodgerBlue;
                     _lblStatus.Text = "Launching Terraria with runtime FPS hook...";
                     _notifyIcon.Text = "Terraria FPS Unlocker (Launching)";
@@ -425,6 +437,8 @@ public sealed class MainForm : Form
                     _btnStart.Text = "Terraria Running (Focus Window)";
                     _btnStart.Enabled = true;
                     _trayStartItem.Text = "Focus Terraria";
+                    _stopGameItem.Enabled = true;
+                    _trayStopItem.Enabled = true;
                     _statusDot.BackColor = Color.ForestGreen;
                     _lblStatus.Text = "Running — Waiting for telemetry...";
                     _notifyIcon.Text = "Terraria FPS Unlocker (Running)";
@@ -448,11 +462,18 @@ public sealed class MainForm : Form
 
             bool isPowerSaving = _configService.Config.UsePowerSave && !telemetry.IsFocused;
             string modeTag = isPowerSaving ? "Power Save" : "Active";
-            _statusDot.BackColor = telemetry.HookStatus.StartsWith("Error", StringComparison.OrdinalIgnoreCase)
+            bool hookError = telemetry.HookStatus.StartsWith("Error", StringComparison.OrdinalIgnoreCase);
+            bool hookDegraded = !hookError && telemetry.HookStatus.IndexOf("degraded", StringComparison.OrdinalIgnoreCase) >= 0;
+            _statusDot.BackColor = hookError
                 ? Color.Crimson
-                : (isPowerSaving ? Color.Goldenrod : Color.ForestGreen);
+                : (hookDegraded ? Color.Goldenrod : (isPowerSaving ? Color.Goldenrod : Color.ForestGreen));
 
-            _lblStatus.Text = $"{modeTag} — {telemetry.RenderFps:F1} FPS | {telemetry.UpdateTps:F1} TPS";
+            string statusText = $"{modeTag} — {telemetry.RenderFps:F1} FPS | {telemetry.UpdateTps:F1} TPS";
+            if (hookError || hookDegraded)
+            {
+                statusText += $" — {telemetry.HookStatus}";
+            }
+            _lblStatus.Text = statusText;
 
             string trayText = $"Terraria FPS: {telemetry.RenderFps:F0} FPS | {telemetry.UpdateTps:F0} TPS";
             _notifyIcon.Text = trayText.Length <= 63 ? trayText : trayText[..63];
@@ -510,6 +531,96 @@ public sealed class MainForm : Form
     {
         using var about = new AboutForm();
         about.ShowDialog(this);
+    }
+
+    private void OnConfigSaveFailed(string error)
+    {
+        if (string.Equals(_lastShownSaveError, error, StringComparison.Ordinal)) return;
+        _lastShownSaveError = error;
+        BeginInvokeSafe(() =>
+        {
+            MessageBox.Show(
+                this,
+                $"Could not save settings to:\n{_configService.ConfigPath}\n\n{error}",
+                "Terraria FPS Unlocker — Settings Not Saved",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        });
+    }
+
+    private void CopyDiagnostics()
+    {
+        string report = BuildDiagnosticsReport();
+        try
+        {
+            Clipboard.SetText(report);
+            _lblStatus.Text = "Diagnostics copied to clipboard";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not copy diagnostics: {ex.Message}", "Terraria FPS Unlocker", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private string BuildDiagnosticsReport()
+    {
+        var sb = new StringBuilder();
+        Config cfg = _configService.Config;
+        TelemetrySnapshot telemetry = _ipcService.LatestTelemetry;
+
+        sb.AppendLine("Terraria FPS Unlocker diagnostics");
+        sb.AppendLine($"Time: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        sb.AppendLine($"Launcher version: {AppVersion.Display}");
+        sb.AppendLine($"OS: {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
+        sb.AppendLine($"Runtime: {RuntimeInformation.FrameworkDescription}");
+        sb.AppendLine($"Config path: {_configService.ConfigPath}");
+        sb.AppendLine($"Last save error: {_configService.LastSaveError ?? "none"}");
+        sb.AppendLine($"Game path: {cfg.GamePath}");
+        if (File.Exists(cfg.GamePath))
+        {
+            try
+            {
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(cfg.GamePath);
+                sb.AppendLine($"Game version: {info.FileVersion ?? info.ProductVersion ?? "unknown"}");
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine($"Game version: (unreadable: {ex.Message})");
+            }
+        }
+        sb.AppendLine($"State: {_processService.State}");
+        sb.AppendLine(
+            $"Telemetry: connected={telemetry.IsConnected} fps={telemetry.RenderFps:F1} tps={telemetry.UpdateTps:F1} " +
+            $"focused={telemetry.IsFocused} menu={telemetry.IsInGameMenu} status={telemetry.HookStatus}");
+        sb.AppendLine(
+            $"Config: targetFps={cfg.EffectiveConfiguredFps} uncapped={cfg.UncappedFps} " +
+            $"powersave={cfg.UsePowerSave}({cfg.PowerSaveFps}) interp={cfg.EnableInterpolation} " +
+            $"entities={cfg.InterpolateEntities} gore={cfg.InterpolateGore} frameskipOff={cfg.ForceFrameSkipOff} " +
+            $"priority={cfg.Priority}");
+        sb.AppendLine($"Stub log: {_processService.StubLogPath}");
+        sb.AppendLine("--- stub log (last 80 lines) ---");
+        try
+        {
+            if (File.Exists(_processService.StubLogPath))
+            {
+                string[] lines = File.ReadAllLines(_processService.StubLogPath);
+                int start = Math.Max(0, lines.Length - 80);
+                for (int i = start; i < lines.Length; i++)
+                {
+                    sb.AppendLine(lines[i]);
+                }
+            }
+            else
+            {
+                sb.AppendLine("(no stub log yet)");
+            }
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine($"(could not read stub log: {ex.Message})");
+        }
+
+        return sb.ToString();
     }
 
     private void OnMainFormResize(object? sender, EventArgs e)

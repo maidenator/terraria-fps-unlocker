@@ -1,6 +1,6 @@
-using System.Globalization;
 using System.IO.Pipes;
 using System.Text;
+using TerrariaFpsShared;
 using unlockfps_terraria.Models;
 
 namespace unlockfps_terraria.Services;
@@ -15,7 +15,8 @@ public sealed class IpcService : IDisposable
     private Task? _serverTask;
     private bool _disposed;
 
-    public string PipeName { get; } = $"terraria_fps_unlocker_{Environment.ProcessId}";
+    // Fixed session-local pipe name so a restarted launcher can reconnect to a still-running game.
+    public string PipeName { get; } = "terraria_fps_unlocker";
 
     public TelemetrySnapshot LatestTelemetry { get; private set; } = TelemetrySnapshot.Disconnected;
 
@@ -126,45 +127,16 @@ public sealed class IpcService : IDisposable
 
     private void ParseTelemetryLine(string line)
     {
-        if (!line.StartsWith("TELEMETRY|", StringComparison.OrdinalIgnoreCase))
+        if (!IpcProtocol.TryParseTelemetry(line, out IpcTelemetryMessage message))
             return;
 
-        double fps = 0;
-        double tps = 0;
-        bool focused = true;
-        bool menu = false;
-        string status = "Active";
-
-        string[] parts = line.Split('|');
-        for (int i = 1; i < parts.Length; i++)
-        {
-            int eq = parts[i].IndexOf('=');
-            if (eq <= 0) continue;
-
-            string key = parts[i][..eq];
-            string val = parts[i][(eq + 1)..];
-
-            switch (key)
-            {
-                case "fps":
-                    double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out fps);
-                    break;
-                case "tps":
-                    double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out tps);
-                    break;
-                case "focused":
-                    focused = val == "1";
-                    break;
-                case "menu":
-                    menu = val == "1";
-                    break;
-                case "status":
-                    status = val;
-                    break;
-            }
-        }
-
-        UpdateTelemetry(new TelemetrySnapshot(fps, tps, focused, menu, status, true));
+        UpdateTelemetry(new TelemetrySnapshot(
+            message.Fps,
+            message.Tps,
+            message.Focused,
+            message.Menu,
+            message.Status,
+            true));
     }
 
     private void UpdateTelemetry(TelemetrySnapshot snapshot)
@@ -173,18 +145,18 @@ public sealed class IpcService : IDisposable
         TelemetryUpdated?.Invoke(snapshot);
     }
 
-    private static string BuildConfigLine(Config cfg)
+    internal static string BuildConfigLine(Config cfg)
     {
-        return string.Format(
-            CultureInfo.InvariantCulture,
-            "CONFIG|fps={0}|powersave={1}|powersavefps={2}|interp={3}|interp_ent={4}|interp_gore={5}|frameskip_off={6}",
-            cfg.EffectiveConfiguredFps,
-            cfg.UsePowerSave ? 1 : 0,
-            cfg.PowerSaveFps,
-            cfg.EnableInterpolation ? 1 : 0,
-            cfg.InterpolateEntities ? 1 : 0,
-            cfg.InterpolateGore ? 1 : 0,
-            cfg.ForceFrameSkipOff ? 1 : 0);
+        return IpcProtocol.BuildConfig(new IpcConfigMessage
+        {
+            Fps = cfg.EffectiveConfiguredFps,
+            PowerSave = cfg.UsePowerSave,
+            PowerSaveFps = cfg.PowerSaveFps,
+            Interpolation = cfg.EnableInterpolation,
+            InterpolateEntities = cfg.InterpolateEntities,
+            InterpolateGore = cfg.InterpolateGore,
+            FrameSkipOff = cfg.ForceFrameSkipOff
+        });
     }
 
     public void Dispose()

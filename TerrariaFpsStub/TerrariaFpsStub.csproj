@@ -17,6 +17,10 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\IpcProtocol.cs" Link="Shared\IpcProtocol.cs" />
+  </ItemGroup>
+
   <!-- Stamp IMAGE_FILE_LARGE_ADDRESS_AWARE (0x0020) onto TerrariaFpsStub.exe to match Terraria.exe's 4GB x86 address space -->
   <Target Name="SetLargeAddressAware" AfterTargets="Build">
     <PropertyGroup>

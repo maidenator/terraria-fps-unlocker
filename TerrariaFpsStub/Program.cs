@@ -1,19 +1,28 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace TerrariaFpsStub
 {
     internal static class Program
     {
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+
         [STAThread]
         public static int Main(string[] args)
         {
-            StubLogger.Initialize();
+            StubLogger.Initialize(reset: true);
 
             try
             {
@@ -28,7 +37,7 @@ namespace TerrariaFpsStub
                 string stubPath = Assembly.GetExecutingAssembly().Location;
                 string stubDir = Path.GetDirectoryName(stubPath);
 
-                StubLogger.Info($"Hosting Terraria non-destructively from '{options.GamePath}' (pipe='{options.PipeName}', targetFps={options.TargetFps}).");
+                StubLogger.Info($"TerrariaFpsStub v{GetHostVersion()} hosting Terraria non-destructively from '{options.GamePath}' (pipe='{options.PipeName}', targetFps={options.TargetFps}).");
 
                 // Host Terraria inside a child AppDomain whose ApplicationBase is the game directory.
                 // This ensures XNA TitleContainer/ContentManager, native DLLs, and Assembly.GetEntryAssembly()
@@ -45,44 +54,120 @@ namespace TerrariaFpsStub
                     domainSetup.ConfigurationFile = configPath;
                 }
 
+                StartExitWatchdog();
+
                 AppDomain terrariaDomain = AppDomain.CreateDomain("TerrariaHostDomain", null, domainSetup);
-                try
-                {
-                    var bootstrap = (StubBootstrap)terrariaDomain.CreateInstanceFromAndUnwrap(
-                        stubPath,
-                        typeof(StubBootstrap).FullName);
+                var bootstrap = (StubBootstrap)terrariaDomain.CreateInstanceFromAndUnwrap(
+                    stubPath,
+                    typeof(StubBootstrap).FullName);
 
-                    bootstrap.Initialize(
-                        options.GamePath,
-                        stubDir,
-                        options.PipeName,
-                        options.TargetFps,
-                        options.PowerSaveEnabled,
-                        options.PowerSaveFps,
-                        options.EnableInterpolation,
-                        options.InterpolateEntities,
-                        options.InterpolateGore,
-                        options.ForceFrameSkipOff);
+                bootstrap.Initialize(
+                    options.GamePath,
+                    stubDir,
+                    options.PipeName,
+                    options.TargetFps,
+                    options.PowerSaveEnabled,
+                    options.PowerSaveFps,
+                    options.EnableInterpolation,
+                    options.InterpolateEntities,
+                    options.InterpolateGore,
+                    options.ForceFrameSkipOff);
 
-                    int exitCode = terrariaDomain.ExecuteAssembly(options.GamePath, options.GameArgs);
-                    bootstrap.Shutdown();
-                    return exitCode;
-                }
-                finally
-                {
-                    try
-                    {
-                        AppDomain.Unload(terrariaDomain);
-                    }
-                    catch
-                    {
-                    }
-                }
+                int exitCode = terrariaDomain.ExecuteAssembly(options.GamePath, options.GameArgs);
+
+                // Do not run Harmony teardown or AppDomain.Unload here. Unloading a domain that
+                // hosted XNA/WinForms/Steamworks can block indefinitely, leaving TerrariaFpsStub.exe
+                // alive after the game window closes (Steam then keeps showing the game as running).
+                // Ending the host process reclaims the domain, patches, pipe and timer state cleanly.
+                StubLogger.Info($"Terraria exited (exit code {exitCode}); terminating runtime host.");
+                TerminateSelf(exitCode);
+                return exitCode;
             }
             catch (Exception ex)
             {
                 StubLogger.Error("Unhandled fatal error in TerrariaFpsStub", ex);
+                TerminateSelf(1);
                 return 1;
+            }
+        }
+
+        private static string GetHostVersion()
+        {
+            try
+            {
+                Assembly assembly = Assembly.GetExecutingAssembly();
+                string informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+                if (!string.IsNullOrWhiteSpace(informational))
+                {
+                    return informational;
+                }
+                return assembly.GetName().Version?.ToString(3) ?? "unknown";
+            }
+            catch
+            {
+                return "unknown";
+            }
+        }
+
+        private static void TerminateSelf(int exitCode)
+        {
+            // Managed shutdown can stall while disposing XNA/WinForms/Steamworks resources.
+            // TerminateProcess is immediate; Environment.Exit is only a fallback if it fails.
+            try
+            {
+                TerminateProcess(GetCurrentProcess(), unchecked((uint)exitCode));
+            }
+            catch
+            {
+            }
+            Environment.Exit(exitCode);
+        }
+
+        /// <summary>
+        /// Fallback for shutdown paths that stall after the game window closes (for example while
+        /// XNA/Steamworks dispose native resources). Normal exit returns from ExecuteAssembly and
+        /// terminates immediately; this watchdog force-ends the process if that never happens.
+        /// </summary>
+        private static void StartExitWatchdog()
+        {
+            var thread = new Thread(ExitWatchdogLoop)
+            {
+                Name = "TerrariaFpsStub.ExitWatchdog",
+                IsBackground = true
+            };
+            thread.Start();
+        }
+
+        private static void ExitWatchdogLoop()
+        {
+            try
+            {
+                IntPtr gameWindow = IntPtr.Zero;
+                using (Process current = Process.GetCurrentProcess())
+                {
+                    while (gameWindow == IntPtr.Zero)
+                    {
+                        current.Refresh();
+                        gameWindow = current.MainWindowHandle;
+                        if (gameWindow == IntPtr.Zero)
+                        {
+                            Thread.Sleep(250);
+                        }
+                    }
+                }
+
+                while (IsWindow(gameWindow))
+                {
+                    Thread.Sleep(250);
+                }
+
+                StubLogger.Info("Terraria window closed; waiting for runtime host exit...");
+                Thread.Sleep(5000);
+                StubLogger.Warn("Runtime host did not exit after game window closed; forcing process termination.");
+                TerminateSelf(0);
+            }
+            catch
+            {
             }
         }
     }
@@ -111,7 +196,9 @@ namespace TerrariaFpsStub
             bool interpolateGore,
             bool forceFrameSkipOff)
         {
-            StubLogger.Initialize();
+            // Append to the log already seeded by the default AppDomain (do not truncate it).
+            StubLogger.Initialize(reset: false);
+            StubLogger.Info($"Terraria version: {ReadGameVersion(gamePath)} (gamePath='{gamePath}')");
 
             _gameDir = Path.GetDirectoryName(gamePath);
             _stubDir = stubDir;
@@ -163,14 +250,28 @@ namespace TerrariaFpsStub
             _ipcClient = new IpcClient(pipeName, settings);
             _ipcClient.Start();
 
-            InstallHooks(settings);
+            InstallHooks(settings, gamePath);
+        }
+
+        private static string ReadGameVersion(string gamePath)
+        {
+            try
+            {
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(gamePath);
+                if (!string.IsNullOrWhiteSpace(info.FileVersion)) return info.FileVersion.Trim();
+                if (!string.IsNullOrWhiteSpace(info.ProductVersion)) return info.ProductVersion.Trim();
+            }
+            catch
+            {
+            }
+            return "unknown";
         }
 
         // Kept in a NoInlining method so Harmony types are JIT-loaded only after AssemblyResolve is registered.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void InstallHooks(RuntimeSettings settings)
+        private void InstallHooks(RuntimeSettings settings, string gamePath)
         {
-            TerrariaHooks.Install(_terrariaAssembly, settings);
+            TerrariaHooks.Install(_terrariaAssembly, settings, gamePath);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -251,91 +352,6 @@ namespace TerrariaFpsStub
             }
 
             return null;
-        }
-    }
-
-    internal sealed class StubLaunchOptions
-    {
-        public string GamePath;
-        public string PipeName;
-        public int TargetFps = 144;
-        public bool PowerSaveEnabled = true;
-        public int PowerSaveFps = 30;
-        public bool EnableInterpolation = true;
-        public bool InterpolateEntities = true;
-        public bool InterpolateGore = true;
-        public bool ForceFrameSkipOff = true;
-        public string[] GameArgs = Array.Empty<string>();
-
-        public static StubLaunchOptions Parse(string[] args)
-        {
-            var opts = new StubLaunchOptions();
-            var passthrough = new List<string>();
-            bool inPassthrough = false;
-
-            for (int i = 0; i < args.Length; i++)
-            {
-                string a = args[i];
-                if (inPassthrough)
-                {
-                    passthrough.Add(a);
-                    continue;
-                }
-
-                if (a == "--")
-                {
-                    inPassthrough = true;
-                    continue;
-                }
-
-                if (i + 1 >= args.Length) continue;
-                string v = args[i + 1];
-
-                switch (a)
-                {
-                    case "--game":
-                        opts.GamePath = v;
-                        i++;
-                        break;
-                    case "--pipe":
-                        opts.PipeName = v;
-                        i++;
-                        break;
-                    case "--fps":
-                        if (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int fps))
-                            opts.TargetFps = fps;
-                        i++;
-                        break;
-                    case "--powersave":
-                        opts.PowerSaveEnabled = v == "1";
-                        i++;
-                        break;
-                    case "--powersavefps":
-                        if (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ps))
-                            opts.PowerSaveFps = ps;
-                        i++;
-                        break;
-                    case "--interp":
-                        opts.EnableInterpolation = v == "1";
-                        i++;
-                        break;
-                    case "--interp-ent":
-                        opts.InterpolateEntities = v == "1";
-                        i++;
-                        break;
-                    case "--interp-gore":
-                        opts.InterpolateGore = v == "1";
-                        i++;
-                        break;
-                    case "--frameskip-off":
-                        opts.ForceFrameSkipOff = v == "1";
-                        i++;
-                        break;
-                }
-            }
-
-            opts.GameArgs = passthrough.ToArray();
-            return opts;
         }
     }
 }

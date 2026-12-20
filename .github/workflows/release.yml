@@ -15,10 +15,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup .NET 8
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '8.0.x'
 
@@ -33,32 +33,35 @@ jobs:
           $semver = $Matches[1]
           $baseVersion = ($semver -split '-')[0]
           $isPrerelease = $semver.Contains('-')
+
+          [xml]$buildProps = Get-Content -Raw Directory.Build.props
+          $declaredVersion = $null
+          foreach ($group in $buildProps.Project.PropertyGroup) {
+            if ($group.Version) {
+              $declaredVersion = ([string]$group.Version).Trim()
+              break
+            }
+          }
+          if (-not $declaredVersion) {
+            throw "Directory.Build.props does not declare a <Version>."
+          }
+          $declaredBaseVersion = ($declaredVersion -split '-')[0]
+          if ($declaredBaseVersion -ne $baseVersion) {
+            throw "Tag '$tag' targets $baseVersion, but Directory.Build.props declares $declaredVersion. Bump Directory.Build.props and push it before tagging."
+          }
+
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "semver=$semver" >> $env:GITHUB_OUTPUT
           "assembly_version=$baseVersion.0" >> $env:GITHUB_OUTPUT
           "prerelease=$isPrerelease" >> $env:GITHUB_OUTPUT
-          Write-Host "Building version $semver (AssemblyVersion=$baseVersion.0, Prerelease=$isPrerelease)"
+          Write-Host "Building version $semver from Directory.Build.props Version=$declaredVersion (AssemblyVersion=$baseVersion.0, Prerelease=$isPrerelease)"
 
-      - name: Build TerrariaFpsStub (net48, x86, Release)
-        run: >-
-          dotnet build TerrariaFpsStub\TerrariaFpsStub.csproj
-          -c Release
-          -p:Version=${{ steps.version.outputs.semver }}
-          -p:AssemblyVersion=${{ steps.version.outputs.assembly_version }}
-          -p:FileVersion=${{ steps.version.outputs.assembly_version }}
+      - name: Run unit tests
+        run: dotnet test terraria-fps-unlocker.sln -c Release
 
-      - name: Publish unlockfps_terraria (net8.0-windows, Release)
-        run: >-
-          dotnet publish unlockfps_terraria\unlockfps_terraria.csproj
-          -c Release
-          -r win-x64
-          --self-contained false
-          -p:PublishSingleFile=true
-          -p:IncludeNativeLibrariesForSelfExtract=true
-          -p:Version=${{ steps.version.outputs.semver }}
-          -p:AssemblyVersion=${{ steps.version.outputs.assembly_version }}
-          -p:FileVersion=${{ steps.version.outputs.assembly_version }}
-          -o out
+      - name: Build and publish (shared Build.cmd)
+        shell: cmd
+        run: Build.cmd ${{ steps.version.outputs.semver }} ${{ steps.version.outputs.assembly_version }}
 
       - name: Generate SHA-256 checksum
         shell: pwsh
@@ -68,7 +71,7 @@ jobs:
           Get-Content .\out\SHA256SUMS.txt
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ${{ steps.version.outputs.tag }}

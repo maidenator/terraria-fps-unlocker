@@ -1,4 +1,4 @@
-using System.Reflection;
+using unlockfps_terraria.Utility;
 
 namespace unlockfps_terraria.UI;
 
@@ -13,8 +13,10 @@ public sealed class AboutForm : Form
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(380, 200);
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
 
-        string version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
+        string version = AppVersion.Display;
 
         Controls.Add(new Label
         {

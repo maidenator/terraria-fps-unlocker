@@ -20,6 +20,8 @@ public sealed class SetupForm : Form
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(440, 156);
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
 
         Controls.Add(new Label
         {

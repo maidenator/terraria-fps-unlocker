@@ -3,9 +3,10 @@ using unlockfps_terraria.Models;
 
 namespace unlockfps_terraria.Services;
 
-public sealed class ConfigService
+public sealed class ConfigService : IDisposable
 {
     private const string ConfigFileName = "fps_config.json";
+    private const int SaveDebounceMs = 400;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -14,15 +15,37 @@ public sealed class ConfigService
     };
 
     private readonly string _configPath;
+    private readonly string _legacyConfigPath;
     private readonly object _sync = new();
+    private readonly System.Threading.Timer _saveTimer;
+
+    private bool _savePending;
+    private bool _disposed;
 
     public Config Config { get; private set; } = new();
+    public string ConfigPath => _configPath;
+    public string? LastSaveError { get; private set; }
 
     public event Action<Config>? ConfigChanged;
+    public event Action<string>? SaveFailed;
 
-    public ConfigService()
+    public ConfigService() : this(null)
     {
-        _configPath = Path.Combine(AppContext.BaseDirectory, ConfigFileName);
+    }
+
+    /// <summary>
+    /// Creates a config service rooted at <paramref name="baseDirectory"/> (used by tests).
+    /// When null, settings live in %LocalAppData%\TerrariaFpsUnlocker and are migrated from
+    /// the legacy location next to the executable on first run.
+    /// </summary>
+    internal ConfigService(string? baseDirectory)
+    {
+        string configDir = baseDirectory ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaFpsUnlocker");
+        _configPath = Path.Combine(configDir, ConfigFileName);
+        _legacyConfigPath = Path.Combine(AppContext.BaseDirectory, ConfigFileName);
+        _saveTimer = new System.Threading.Timer(_ => Flush(), null, Timeout.Infinite, Timeout.Infinite);
+
         Load();
     }
 
@@ -32,42 +55,61 @@ public sealed class ConfigService
         {
             try
             {
-                if (File.Exists(_configPath))
+                string? pathToLoad = File.Exists(_configPath)
+                    ? _configPath
+                    : (!string.Equals(_legacyConfigPath, _configPath, StringComparison.OrdinalIgnoreCase) && File.Exists(_legacyConfigPath)
+                        ? _legacyConfigPath
+                        : null);
+
+                if (pathToLoad != null)
                 {
-                    string json = File.ReadAllText(_configPath);
+                    string json = File.ReadAllText(pathToLoad);
                     var loaded = JsonSerializer.Deserialize<Config>(json, JsonOptions);
                     if (loaded != null)
                     {
                         loaded.Sanitize();
                         Config = loaded;
+                        if (!ReferenceEquals(pathToLoad, _configPath))
+                        {
+                            // Migrate legacy config from the executable folder to %LocalAppData%.
+                            _savePending = true;
+                            SavePendingInternal();
+                        }
                         return;
                     }
                 }
             }
             catch
             {
-                // Fall back to defaults if config file is corrupted.
+                BackupCorruptConfig();
             }
 
             Config = new Config();
             Config.Sanitize();
-            SaveInternal();
+            _savePending = true;
+            SavePendingInternal();
         }
     }
 
+    /// <summary>Immediately persists the current config and notifies listeners.</summary>
     public void Save()
     {
         Config snapshot;
         lock (_sync)
         {
             Config.Sanitize();
-            SaveInternal();
+            _savePending = true;
+            SavePendingInternal();
             snapshot = Config.Clone();
         }
 
         ConfigChanged?.Invoke(snapshot);
     }
 
+    /// <summary>
+    /// Updates the in-memory config immediately, notifies listeners right away (so live IPC updates
+    /// stay instant), and debounces the disk write so slider drags don't hammer the filesystem.
+    /// </summary>
     public void Update(Action<Config> mutator)
     {
         Config snapshot;
@@ -75,25 +117,82 @@ public sealed class ConfigService
         {
             mutator(Config);
             Config.Sanitize();
-            SaveInternal();
+            _savePending = true;
+            _saveTimer.Change(SaveDebounceMs, Timeout.Infinite);
             snapshot = Config.Clone();
         }
 
         ConfigChanged?.Invoke(snapshot);
     }
 
-    private void SaveInternal()
+    /// <summary>Writes any pending debounced changes immediately.</summary>
+    public void Flush()
     {
+        lock (_sync)
+        {
+            try
+            {
+                _saveTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Timer callback raced with Dispose; still flush below.
+            }
+
+            if (!_savePending) return;
+            SavePendingInternal();
+        }
+    }
+
+    private void SavePendingInternal()
+    {
+        _savePending = false;
         try
         {
+            string? dir = Path.GetDirectoryName(_configPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
             string tempPath = _configPath + ".tmp";
             string json = JsonSerializer.Serialize(Config, JsonOptions);
             File.WriteAllText(tempPath, json);
             File.Move(tempPath, _configPath, overwrite: true);
+            LastSaveError = null;
+        }
+        catch (Exception ex)
+        {
+            LastSaveError = ex.Message;
+            SaveFailed?.Invoke(ex.Message);
+        }
+    }
+
+    private void BackupCorruptConfig()
+    {
+        try
+        {
+            if (!File.Exists(_configPath)) return;
+            string backupPath = _configPath + ".corrupt.bak";
+            File.Copy(_configPath, backupPath, overwrite: true);
         }
         catch
         {
-            // Ignore write errors if directory is read-only.
+            // Best effort only.
         }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try
+        {
+            Flush();
+        }
+        catch
+        {
+        }
+        _saveTimer.Dispose();
     }
 }
