@@ -105,6 +105,14 @@ dotnet test terraria-fps-unlocker.sln -c Release
 
 CI runs build + tests on pushes to `main` and on pull requests (`.github/workflows/ci.yml`); tagged releases (`vX.Y.Z`) run tests, invoke `Build.cmd`, generate a SHA-256 checksum, and publish the GitHub release.
 
+### Versioning and releases
+
+Versions follow [Semantic Versioning](https://semver.org/) and default to `<Version>` in `Directory.Build.props` (currently `1.1.0`). Bump that value before tagging a release; the Release workflow validates that the tag's base version matches it.
+
+1. Merge the release changes to `main`.
+2. Tag `vMAJOR.MINOR.PATCH` (or `vMAJOR.MINOR.PATCH-rc.1` for a prerelease) and push the tag.
+3. The Release workflow runs the tests, builds `unlockfps_terraria.exe` and the embedded stub with the tag's version, writes `SHA256SUMS.txt`, and publishes the GitHub Release (prerelease tags are marked as prereleases).
+
 ---
 
 ## Troubleshooting

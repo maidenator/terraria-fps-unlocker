@@ -37,7 +37,7 @@ namespace TerrariaFpsStub
                 string stubPath = Assembly.GetExecutingAssembly().Location;
                 string stubDir = Path.GetDirectoryName(stubPath);
 
-                StubLogger.Info($"Hosting Terraria non-destructively from '{options.GamePath}' (pipe='{options.PipeName}', targetFps={options.TargetFps}).");
+                StubLogger.Info($"TerrariaFpsStub v{GetHostVersion()} hosting Terraria non-destructively from '{options.GamePath}' (pipe='{options.PipeName}', targetFps={options.TargetFps}).");
 
                 // Host Terraria inside a child AppDomain whose ApplicationBase is the game directory.
                 // This ensures XNA TitleContainer/ContentManager, native DLLs, and Assembly.GetEntryAssembly()
@@ -88,6 +88,24 @@ namespace TerrariaFpsStub
                 StubLogger.Error("Unhandled fatal error in TerrariaFpsStub", ex);
                 TerminateSelf(1);
                 return 1;
+            }
+        }
+
+        private static string GetHostVersion()
+        {
+            try
+            {
+                Assembly assembly = Assembly.GetExecutingAssembly();
+                string informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+                if (!string.IsNullOrWhiteSpace(informational))
+                {
+                    return informational;
+                }
+                return assembly.GetName().Version?.ToString(3) ?? "unknown";
+            }
+            catch
+            {
+                return "unknown";
             }
         }
 

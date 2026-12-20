@@ -33,11 +33,28 @@ jobs:
           $semver = $Matches[1]
           $baseVersion = ($semver -split '-')[0]
           $isPrerelease = $semver.Contains('-')
+
+          [xml]$buildProps = Get-Content -Raw Directory.Build.props
+          $declaredVersion = $null
+          foreach ($group in $buildProps.Project.PropertyGroup) {
+            if ($group.Version) {
+              $declaredVersion = ([string]$group.Version).Trim()
+              break
+            }
+          }
+          if (-not $declaredVersion) {
+            throw "Directory.Build.props does not declare a <Version>."
+          }
+          $declaredBaseVersion = ($declaredVersion -split '-')[0]
+          if ($declaredBaseVersion -ne $baseVersion) {
+            throw "Tag '$tag' targets $baseVersion, but Directory.Build.props declares $declaredVersion. Bump Directory.Build.props and push it before tagging."
+          }
+
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "semver=$semver" >> $env:GITHUB_OUTPUT
           "assembly_version=$baseVersion.0" >> $env:GITHUB_OUTPUT
           "prerelease=$isPrerelease" >> $env:GITHUB_OUTPUT
-          Write-Host "Building version $semver (AssemblyVersion=$baseVersion.0, Prerelease=$isPrerelease)"
+          Write-Host "Building version $semver from Directory.Build.props Version=$declaredVersion (AssemblyVersion=$baseVersion.0, Prerelease=$isPrerelease)"
 
       - name: Run unit tests
         run: dotnet test terraria-fps-unlocker.sln -c Release

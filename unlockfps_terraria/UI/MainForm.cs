@@ -1,9 +1,9 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using unlockfps_terraria.Models;
 using unlockfps_terraria.Services;
+using unlockfps_terraria.Utility;
 
 namespace unlockfps_terraria.UI;
 
@@ -570,7 +570,7 @@ public sealed class MainForm : Form
 
         sb.AppendLine("Terraria FPS Unlocker diagnostics");
         sb.AppendLine($"Time: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-        sb.AppendLine($"Launcher version: {Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "unknown"}");
+        sb.AppendLine($"Launcher version: {AppVersion.Display}");
         sb.AppendLine($"OS: {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
         sb.AppendLine($"Runtime: {RuntimeInformation.FrameworkDescription}");
         sb.AppendLine($"Config path: {_configService.ConfigPath}");
