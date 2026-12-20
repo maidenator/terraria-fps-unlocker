@@ -20,4 +20,11 @@
     <ProjectReference Include="..\..\unlockfps_terraria\unlockfps_terraria.csproj" />
   </ItemGroup>
 
+  <!-- Link pure stub source files so they can be tested on modern .NET without loading Harmony/game hooks. -->
+  <ItemGroup>
+    <Compile Include="..\..\TerrariaFpsStub\StubLaunchOptions.cs" Link="Stub\StubLaunchOptions.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\InterpolationEngine.cs" Link="Stub\InterpolationEngine.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\RuntimeSettings.cs" Link="Stub\RuntimeSettings.cs" />
+  </ItemGroup>
+
 </Project>

@@ -1,9 +1,9 @@
 using System;
-using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Threading;
+using TerrariaFpsShared;
 
 namespace TerrariaFpsStub
 {
@@ -86,11 +86,11 @@ namespace TerrariaFpsStub
                 }
                 catch (TimeoutException)
                 {
-                    // Launcher pipe not listening yet; retry briefly.
+                    // Launcher pipe not listening yet; retry.
                 }
                 catch (IOException)
                 {
-                    // Pipe disconnected; retry if launcher restarts.
+                    // Pipe disconnected; retry so a restarted launcher can reconnect.
                 }
                 catch (Exception ex)
                 {
@@ -106,61 +106,52 @@ namespace TerrariaFpsStub
 
         private string BuildTelemetryLine()
         {
-            return string.Format(
-                CultureInfo.InvariantCulture,
-                "TELEMETRY|fps={0:F1}|tps={1:F1}|focused={2}|menu={3}|status={4}",
-                _settings.CurrentRenderFps,
-                _settings.CurrentUpdateTps,
-                _settings.IsGameFocused ? 1 : 0,
-                _settings.IsInGameMenu ? 1 : 0,
-                (_settings.HookStatus ?? "Unknown").Replace('|', '/').Replace('\n', ' ').Replace('\r', ' '));
+            return IpcProtocol.BuildTelemetry(new IpcTelemetryMessage
+            {
+                Fps = _settings.CurrentRenderFps,
+                Tps = _settings.CurrentUpdateTps,
+                Focused = _settings.IsGameFocused,
+                Menu = _settings.IsInGameMenu,
+                Status = _settings.HookStatus ?? "Unknown"
+            });
         }
 
         private void HandleCommand(string line)
         {
-            if (string.IsNullOrWhiteSpace(line)) return;
-
-            string[] parts = line.Split('|');
-            if (parts.Length == 0) return;
-
-            if (string.Equals(parts[0], "CONFIG", StringComparison.OrdinalIgnoreCase))
+            IpcProtocol.TryParseConfig(line, (key, val) =>
             {
-                for (int i = 1; i < parts.Length; i++)
+                switch (key)
                 {
-                    int eq = parts[i].IndexOf('=');
-                    if (eq <= 0) continue;
-
-                    string key = parts[i].Substring(0, eq).Trim();
-                    string val = parts[i].Substring(eq + 1).Trim();
-
-                    switch (key)
-                    {
-                        case "fps":
-                            if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int fps))
-                                _settings.TargetFps = fps <= 0 ? 0 : Math.Max(30, Math.Min(1000, fps));
-                            break;
-                        case "powersave":
-                            _settings.PowerSaveEnabled = val == "1" || string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
-                            break;
-                        case "powersavefps":
-                            if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int psFps))
-                                _settings.PowerSaveFps = Math.Max(10, Math.Min(120, psFps));
-                            break;
-                        case "interp":
-                            _settings.EnableInterpolation = val == "1" || string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
-                            break;
-                        case "interp_ent":
-                            _settings.InterpolateEntities = val == "1" || string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
-                            break;
-                        case "interp_gore":
-                            _settings.InterpolateGore = val == "1" || string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
-                            break;
-                        case "frameskip_off":
-                            _settings.ForceFrameSkipOff = val == "1" || string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
-                            break;
-                    }
+                    case "fps":
+                        if (int.TryParse(val, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int fps))
+                            _settings.TargetFps = fps <= 0 ? 0 : Math.Max(30, Math.Min(1000, fps));
+                        break;
+                    case "powersave":
+                        if (IpcProtocol.TryParseBool(val, out bool powerSave))
+                            _settings.PowerSaveEnabled = powerSave;
+                        break;
+                    case "powersavefps":
+                        if (int.TryParse(val, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int psFps))
+                            _settings.PowerSaveFps = Math.Max(10, Math.Min(120, psFps));
+                        break;
+                    case "interp":
+                        if (IpcProtocol.TryParseBool(val, out bool interp))
+                            _settings.EnableInterpolation = interp;
+                        break;
+                    case "interp_ent":
+                        if (IpcProtocol.TryParseBool(val, out bool interpEnt))
+                            _settings.InterpolateEntities = interpEnt;
+                        break;
+                    case "interp_gore":
+                        if (IpcProtocol.TryParseBool(val, out bool interpGore))
+                            _settings.InterpolateGore = interpGore;
+                        break;
+                    case "frameskip_off":
+                        if (IpcProtocol.TryParseBool(val, out bool frameSkipOff))
+                            _settings.ForceFrameSkipOff = frameSkipOff;
+                        break;
                 }
-            }
+            });
         }
 
         public void Dispose()

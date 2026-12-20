@@ -2,6 +2,8 @@ using System;
 using System.Reflection;
 using System.Reflection.Emit;
 
+#nullable disable
+
 namespace TerrariaFpsStub
 {
     /// <summary>
@@ -19,6 +21,7 @@ namespace TerrariaFpsStub
         private const float TwoPi = 2f * (float)Math.PI;
 
         private delegate bool GetStaticBoolDelegate();
+        private delegate Array GetStaticArrayDelegate();
         private delegate void ReadFullDelegate(
             object obj, out bool active, out float px, out float py, out float vx, out float vy, out float rot, out float offY);
         private delegate void WriteFullDelegate(object obj, float px, float py, float rot, float offY);
@@ -29,6 +32,7 @@ namespace TerrariaFpsStub
         {
             public readonly string Name;
             public readonly FieldInfo ArrayField;
+            public readonly GetStaticArrayDelegate GetArray;
             public readonly ReadFullDelegate Read;
             public readonly WriteFullDelegate Write;
             public readonly bool HasRotation;
@@ -64,6 +68,7 @@ namespace TerrariaFpsStub
             public EntityPool(
                 string name,
                 FieldInfo arrayField,
+                GetStaticArrayDelegate getArray,
                 ReadFullDelegate read,
                 WriteFullDelegate write,
                 bool hasRotation,
@@ -72,6 +77,7 @@ namespace TerrariaFpsStub
             {
                 Name = name;
                 ArrayField = arrayField;
+                GetArray = getArray;
                 Read = read;
                 Write = write;
                 HasRotation = hasRotation;
@@ -111,17 +117,18 @@ namespace TerrariaFpsStub
                 try
                 {
                     TouchedCount = 0;
-                    var arr = ArrayField.GetValue(null) as Array;
+                    var arr = GetArray != null ? GetArray() : ArrayField.GetValue(null) as Array;
                     if (arr == null) return;
 
                     int len = arr.Length;
                     EnsureCapacity(len);
                     _lastArrayRef = arr;
+                    object[] fastArr = arr as object[];
 
                     for (int i = 0; i < len; i++)
                     {
                         _touched[i] = false;
-                        object item = arr.GetValue(i);
+                        object item = fastArr != null ? fastArr[i] : arr.GetValue(i);
                         if (item == null)
                         {
                             _seen[i] = false;
@@ -237,6 +244,7 @@ namespace TerrariaFpsStub
                 {
                     var arr = _lastArrayRef;
                     if (arr == null) return;
+                    object[] fastArr = arr as object[];
 
                     int len = Math.Min(arr.Length, _touched.Length);
                     for (int i = 0; i < len; i++)
@@ -244,7 +252,7 @@ namespace TerrariaFpsStub
                         if (!_touched[i]) continue;
                         _touched[i] = false;
 
-                        object item = arr.GetValue(i);
+                        object item = fastArr != null ? fastArr[i] : arr.GetValue(i);
                         if (item == null) continue;
 
                         Read(item, out _, out float curX, out float curY, out _, out _, out float curRot, out float curOff);
@@ -294,6 +302,7 @@ namespace TerrariaFpsStub
         private sealed class PlayerSwingTracker
         {
             private readonly FieldInfo _playerArrayField;
+            private readonly GetStaticArrayDelegate _getArray;
             private readonly ReadSwingDelegate _readSwing;
             private readonly WriteSwingDelegate _writeSwing;
             private readonly ReadFullDelegate _readActive;
@@ -318,9 +327,10 @@ namespace TerrariaFpsStub
             private int _touchedCount;
             private bool _disabled;
 
-            public PlayerSwingTracker(FieldInfo playerArrayField, ReadFullDelegate readActive, ReadSwingDelegate readSwing, WriteSwingDelegate writeSwing)
+            public PlayerSwingTracker(FieldInfo playerArrayField, GetStaticArrayDelegate getArray, ReadFullDelegate readActive, ReadSwingDelegate readSwing, WriteSwingDelegate writeSwing)
             {
                 _playerArrayField = playerArrayField;
+                _getArray = getArray;
                 _readActive = readActive;
                 _readSwing = readSwing;
                 _writeSwing = writeSwing;
@@ -345,16 +355,17 @@ namespace TerrariaFpsStub
                 try
                 {
                     _touchedCount = 0;
-                    var arr = _playerArrayField.GetValue(null) as Array;
+                    var arr = _getArray != null ? _getArray() : _playerArrayField.GetValue(null) as Array;
                     if (arr == null) return;
                     int len = arr.Length;
                     EnsureCapacity(len);
                     _lastArrayRef = arr;
+                    object[] fastArr = arr as object[];
 
                     for (int i = 0; i < len; i++)
                     {
                         _touched[i] = false;
-                        object p = arr.GetValue(i);
+                        object p = fastArr != null ? fastArr[i] : arr.GetValue(i);
                         if (p == null) { _seen[i] = false; continue; }
 
                         _readActive(p, out bool active, out _, out _, out _, out _, out _, out _);
@@ -421,12 +432,13 @@ namespace TerrariaFpsStub
                 {
                     var arr = _lastArrayRef;
                     if (arr == null) return;
+                    object[] fastArr = arr as object[];
                     int len = Math.Min(arr.Length, _touched.Length);
                     for (int i = 0; i < len; i++)
                     {
                         if (!_touched[i]) continue;
                         _touched[i] = false;
-                        object p = arr.GetValue(i);
+                        object p = fastArr != null ? fastArr[i] : arr.GetValue(i);
                         if (p == null) continue;
                         _readSwing(p, out _, out float lx, out float ly, out float rot);
 
@@ -549,7 +561,7 @@ namespace TerrariaFpsStub
             _dusts?.Restore();
         }
 
-        private static float WrapAngle(float a)
+        internal static float WrapAngle(float a)
         {
             a %= TwoPi;
             if (a > (float)Math.PI) a -= TwoPi;
@@ -589,7 +601,8 @@ namespace TerrariaFpsStub
 
                 var read = BuildFullReader(elemType, activeField, activeGetter, posField, velField, xField, yField, rotField, offField);
                 var write = BuildFullWriter(elemType, posField, xField, yField, rotField, offField);
-                return new EntityPool(staticFieldName, arrayField, read, write, rotField != null, offField != null, trackTeleport);
+                var getArray = BuildStaticArrayGetter(arrayField);
+                return new EntityPool(staticFieldName, arrayField, getArray, read, write, rotField != null, offField != null, trackTeleport);
             }
             catch (Exception ex)
             {
@@ -618,7 +631,7 @@ namespace TerrariaFpsStub
 
                 var readSwing = BuildSwingReader(elemType, animField, locField, xField, yField, rotField);
                 var writeSwing = BuildSwingWriter(elemType, locField, xField, yField, rotField);
-                return new PlayerSwingTracker(playerPool.ArrayField, playerPool.Read, readSwing, writeSwing);
+                return new PlayerSwingTracker(playerPool.ArrayField, playerPool.GetArray, playerPool.Read, readSwing, writeSwing);
             }
             catch (Exception ex)
             {
@@ -658,6 +671,15 @@ namespace TerrariaFpsStub
             il.Emit(OpCodes.Ldsfld, field);
             il.Emit(OpCodes.Ret);
             return (GetStaticBoolDelegate)dm.CreateDelegate(typeof(GetStaticBoolDelegate));
+        }
+
+        private static GetStaticArrayDelegate BuildStaticArrayGetter(FieldInfo field)
+        {
+            var dm = new DynamicMethod("GetStaticArray_" + field.Name, typeof(Array), Type.EmptyTypes, field.DeclaringType.Module, true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldsfld, field);
+            il.Emit(OpCodes.Ret);
+            return (GetStaticArrayDelegate)dm.CreateDelegate(typeof(GetStaticArrayDelegate));
         }
 
         private static ReadFullDelegate BuildFullReader(

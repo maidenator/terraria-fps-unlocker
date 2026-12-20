@@ -1,6 +1,5 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -13,7 +12,7 @@ namespace TerrariaFpsStub
         [STAThread]
         public static int Main(string[] args)
         {
-            StubLogger.Initialize();
+            StubLogger.Initialize(reset: true);
 
             try
             {
@@ -111,7 +110,9 @@ namespace TerrariaFpsStub
             bool interpolateGore,
             bool forceFrameSkipOff)
         {
-            StubLogger.Initialize();
+            // Append to the log already seeded by the default AppDomain (do not truncate it).
+            StubLogger.Initialize(reset: false);
+            StubLogger.Info($"Terraria version: {ReadGameVersion(gamePath)} (gamePath='{gamePath}')");
 
             _gameDir = Path.GetDirectoryName(gamePath);
             _stubDir = stubDir;
@@ -163,14 +164,28 @@ namespace TerrariaFpsStub
             _ipcClient = new IpcClient(pipeName, settings);
             _ipcClient.Start();
 
-            InstallHooks(settings);
+            InstallHooks(settings, gamePath);
+        }
+
+        private static string ReadGameVersion(string gamePath)
+        {
+            try
+            {
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(gamePath);
+                if (!string.IsNullOrWhiteSpace(info.FileVersion)) return info.FileVersion.Trim();
+                if (!string.IsNullOrWhiteSpace(info.ProductVersion)) return info.ProductVersion.Trim();
+            }
+            catch
+            {
+            }
+            return "unknown";
         }
 
         // Kept in a NoInlining method so Harmony types are JIT-loaded only after AssemblyResolve is registered.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void InstallHooks(RuntimeSettings settings)
+        private void InstallHooks(RuntimeSettings settings, string gamePath)
         {
-            TerrariaHooks.Install(_terrariaAssembly, settings);
+            TerrariaHooks.Install(_terrariaAssembly, settings, gamePath);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -251,91 +266,6 @@ namespace TerrariaFpsStub
             }
 
             return null;
-        }
-    }
-
-    internal sealed class StubLaunchOptions
-    {
-        public string GamePath;
-        public string PipeName;
-        public int TargetFps = 144;
-        public bool PowerSaveEnabled = true;
-        public int PowerSaveFps = 30;
-        public bool EnableInterpolation = true;
-        public bool InterpolateEntities = true;
-        public bool InterpolateGore = true;
-        public bool ForceFrameSkipOff = true;
-        public string[] GameArgs = Array.Empty<string>();
-
-        public static StubLaunchOptions Parse(string[] args)
-        {
-            var opts = new StubLaunchOptions();
-            var passthrough = new List<string>();
-            bool inPassthrough = false;
-
-            for (int i = 0; i < args.Length; i++)
-            {
-                string a = args[i];
-                if (inPassthrough)
-                {
-                    passthrough.Add(a);
-                    continue;
-                }
-
-                if (a == "--")
-                {
-                    inPassthrough = true;
-                    continue;
-                }
-
-                if (i + 1 >= args.Length) continue;
-                string v = args[i + 1];
-
-                switch (a)
-                {
-                    case "--game":
-                        opts.GamePath = v;
-                        i++;
-                        break;
-                    case "--pipe":
-                        opts.PipeName = v;
-                        i++;
-                        break;
-                    case "--fps":
-                        if (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int fps))
-                            opts.TargetFps = fps;
-                        i++;
-                        break;
-                    case "--powersave":
-                        opts.PowerSaveEnabled = v == "1";
-                        i++;
-                        break;
-                    case "--powersavefps":
-                        if (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ps))
-                            opts.PowerSaveFps = ps;
-                        i++;
-                        break;
-                    case "--interp":
-                        opts.EnableInterpolation = v == "1";
-                        i++;
-                        break;
-                    case "--interp-ent":
-                        opts.InterpolateEntities = v == "1";
-                        i++;
-                        break;
-                    case "--interp-gore":
-                        opts.InterpolateGore = v == "1";
-                        i++;
-                        break;
-                    case "--frameskip-off":
-                        opts.ForceFrameSkipOff = v == "1";
-                        i++;
-                        break;
-                }
-            }
-
-            opts.GameArgs = passthrough.ToArray();
-            return opts;
         }
     }
 }

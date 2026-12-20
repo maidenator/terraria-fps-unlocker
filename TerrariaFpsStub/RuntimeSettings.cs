@@ -1,22 +1,41 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Threading;
+
+#nullable disable
 
 namespace TerrariaFpsStub
 {
+    /// <summary>
+    /// File logger shared across the launcher stub's two AppDomains.
+    /// The first domain resets the log; the game domain appends without truncating.
+    /// Writes are serialized with a session-local named mutex so both domains can append safely.
+    /// </summary>
     internal static class StubLogger
     {
+        private const string LogMutexName = @"Local\TerrariaFpsUnlocker_StubLog";
         private static readonly object Sync = new object();
         private static string _logPath;
 
-        public static void Initialize()
+        public static string LogDirectory =>
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaFpsUnlocker");
+
+        public static string LogPath => Path.Combine(LogDirectory, "stub.log");
+
+        public static void Initialize(bool reset = false)
         {
             try
             {
-                string dir = Path.Combine(Path.GetTempPath(), "TerrariaFpsUnlocker");
+                string dir = LogDirectory;
                 Directory.CreateDirectory(dir);
                 _logPath = Path.Combine(dir, "stub.log");
-                File.WriteAllText(_logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] TerrariaFpsStub initialized{Environment.NewLine}");
+                if (reset)
+                {
+                    File.WriteAllText(
+                        _logPath,
+                        $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] TerrariaFpsStub initialized{Environment.NewLine}");
+                }
             }
             catch
             {
@@ -34,17 +53,47 @@ namespace TerrariaFpsStub
 
         private static void Write(string level, string message)
         {
-            if (string.IsNullOrEmpty(_logPath)) return;
-            try
+            string path = _logPath;
+            if (string.IsNullOrEmpty(path)) return;
+
+            string line = $"[{DateTime.Now:HH:mm:ss.fff}] [{level}] {message}{Environment.NewLine}";
+            lock (Sync)
             {
-                lock (Sync)
+                try
                 {
-                    File.AppendAllText(_logPath, $"[{DateTime.Now:HH:mm:ss.fff}] [{level}] {message}{Environment.NewLine}");
+                    using (var mutex = new Mutex(false, LogMutexName))
+                    {
+                        bool acquired = false;
+                        try
+                        {
+                            try
+                            {
+                                acquired = mutex.WaitOne(1000);
+                            }
+                            catch (AbandonedMutexException)
+                            {
+                                acquired = true;
+                            }
+
+                            using (var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+                            {
+                                writer.Write(line);
+                            }
+                        }
+                        finally
+                        {
+                            if (acquired)
+                            {
+                                try { mutex.ReleaseMutex(); } catch { }
+                            }
+                        }
+                    }
                 }
-            }
-            catch
-            {
-                // Ignore logging failures so the game is never interrupted.
+                catch
+                {
+                    // Ignore logging failures so the game is never interrupted.
+                }
             }
         }
     }

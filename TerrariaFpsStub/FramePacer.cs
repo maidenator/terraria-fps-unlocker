@@ -23,7 +23,7 @@ namespace TerrariaFpsStub
 
         public FramePacer()
         {
-            _coarseSleepMarginTicks = (long)(_ticksPerSecond * 0.0022); // 2.2 ms spin margin
+            _coarseSleepMarginTicks = (long)(_ticksPerSecond * 0.0010); // 1.0 ms spin margin (leaner CPU/power at high FPS)
             try
             {
                 if (TimeBeginPeriod(1) == 0)
@@ -57,6 +57,7 @@ namespace TerrariaFpsStub
             long targetTimestamp = _nextFrameTimestamp;
 
             // Coarse wait using OS sleep while safely above spin margin
+            int spins = 0;
             while (true)
             {
                 now = Stopwatch.GetTimestamp();
@@ -78,7 +79,9 @@ namespace TerrariaFpsStub
                 }
                 else
                 {
-                    Thread.SpinWait(20);
+                    // Short spin, occasionally yielding so the game's logic thread is not starved.
+                    if ((spins++ & 0x3F) == 0) Thread.Yield();
+                    else Thread.SpinWait(10);
                 }
             }
 
