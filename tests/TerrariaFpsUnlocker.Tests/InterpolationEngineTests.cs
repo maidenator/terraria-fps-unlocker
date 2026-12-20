@@ -31,4 +31,184 @@ public class InterpolationEngineTests
         Assert.Equal(MathF.PI, InterpolationEngine.WrapAngle(MathF.PI), 4);
         Assert.Equal(-MathF.PI, InterpolationEngine.WrapAngle(-MathF.PI), 4);
     }
+
+    [Fact]
+    public void Player_NormalMotion_StillInterpolates()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.position = new FakeVector { X = 100f, Y = 200f };
+
+        engine.PreDraw(0f, tickRan: true, continuous: false, settings);
+        engine.PostDraw();
+
+        player.position = new FakeVector { X = 110f, Y = 220f };
+        engine.PreDraw(0.5f, tickRan: true, continuous: true, settings);
+
+        Assert.Equal(105f, player.position.X, 3);
+        Assert.Equal(210f, player.position.Y, 3);
+
+        engine.PostDraw();
+        Assert.Equal(110f, player.position.X, 3);
+        Assert.Equal(220f, player.position.Y, 3);
+    }
+
+    [Fact]
+    public void Player_MountTransition_SnapsPositionAndGfxOffY()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.position = new FakeVector { X = 100f, Y = 200f };
+        player.gfxOffY = 0f;
+
+        engine.PreDraw(0f, tickRan: true, continuous: false, settings);
+        engine.PostDraw();
+
+        // Establish a normal previous/current sample before mounting.
+        player.position = new FakeVector { X = 110f, Y = 200f };
+        engine.PreDraw(0f, tickRan: true, continuous: true, settings);
+        engine.PostDraw();
+
+        // Mounting changes height/type and shifts position.Y while keeping feet fixed.
+        player.mount.Active = true;
+        player.mount.Type = 3;
+        player.height = 62;
+        player.position = new FakeVector { X = 120f, Y = 180f };
+        player.gfxOffY = 4f;
+
+        engine.PreDraw(0.25f, tickRan: true, continuous: true, settings);
+
+        Assert.Equal(120f, player.position.X, 3);
+        Assert.Equal(180f, player.position.Y, 3);
+        Assert.Equal(4f, player.gfxOffY, 3);
+
+        engine.PostDraw();
+
+        // The following tick resumes normal interpolation from the snapped sample.
+        player.position = new FakeVector { X = 130f, Y = 180f };
+        engine.PreDraw(0.5f, tickRan: true, continuous: true, settings);
+        Assert.Equal(125f, player.position.X, 3);
+        Assert.Equal(180f, player.position.Y, 3);
+        engine.PostDraw();
+    }
+
+    [Fact]
+    public void Player_DismountAndMountSwitch_SnapPosition()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+
+        // Start already mounted.
+        player.mount.Active = true;
+        player.mount.Type = 6;
+        player.height = 62;
+        player.position = new FakeVector { X = 100f, Y = 180f };
+        engine.PreDraw(0f, tickRan: true, continuous: false, settings);
+        engine.PostDraw();
+
+        // Dismounting restores height and shifts position.Y down while keeping feet fixed.
+        player.mount.Active = false;
+        player.mount.Type = -1;
+        player.height = 42;
+        player.position = new FakeVector { X = 110f, Y = 200f };
+        engine.PreDraw(0.5f, tickRan: true, continuous: true, settings);
+        Assert.Equal(110f, player.position.X, 3);
+        Assert.Equal(200f, player.position.Y, 3);
+        engine.PostDraw();
+
+        // Switching directly between mounts changes mount type/height while Active stays true.
+        player.mount.Active = true;
+        player.mount.Type = 1;
+        player.height = 62;
+        player.position = new FakeVector { X = 100f, Y = 180f };
+        engine.PreDraw(0f, tickRan: true, continuous: true, settings);
+        engine.PostDraw();
+
+        player.mount.Type = 2;
+        player.height = 68;
+        player.position = new FakeVector { X = 120f, Y = 174f };
+        engine.PreDraw(0.5f, tickRan: true, continuous: true, settings);
+        Assert.Equal(120f, player.position.X, 3);
+        Assert.Equal(174f, player.position.Y, 3);
+        engine.PostDraw();
+    }
+
+    [Fact]
+    public void PlayerSwing_MountTransition_DropsSmoothedSwingSample()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.position = new FakeVector { X = 100f, Y = 200f };
+        player.itemAnimation = 10;
+        player.itemLocation = new FakeVector { X = 0f, Y = 0f };
+
+        engine.PreDraw(0f, tickRan: true, continuous: false, settings);
+        engine.PostDraw();
+
+        player.itemAnimation = 9;
+        player.itemLocation = new FakeVector { X = 10f, Y = 0f };
+        engine.PreDraw(0f, tickRan: true, continuous: true, settings);
+        engine.PostDraw();
+
+        player.mount.Active = true;
+        player.mount.Type = 4;
+        player.height = 60;
+        player.position = new FakeVector { X = 100f, Y = 182f };
+        player.itemAnimation = 8;
+        player.itemLocation = new FakeVector { X = 30f, Y = 0f };
+
+        engine.PreDraw(0.5f, tickRan: true, continuous: true, settings);
+
+        Assert.Equal(30f, player.itemLocation.X, 3);
+        Assert.Equal(0f, player.itemLocation.Y, 3);
+        engine.PostDraw();
+    }
+
+    private static (InterpolationEngine Engine, FakePlayer Player, RuntimeSettings Settings) CreateBoundEngine()
+    {
+        FakeMain.gameMenu = false;
+        FakeMain.gamePaused = false;
+        var player = new FakePlayer();
+        FakeMain.player = new[] { player };
+
+        var engine = new InterpolationEngine();
+        engine.Bind(typeof(FakeMain));
+        Assert.True(engine.IsBound);
+
+        var settings = new RuntimeSettings
+        {
+            EnableInterpolation = true,
+            InterpolateEntities = true,
+            InterpolateGore = false
+        };
+        return (engine, player, settings);
+    }
+
+    private struct FakeVector
+    {
+        public float X;
+        public float Y;
+    }
+
+    private sealed class FakeMount
+    {
+        public bool Active { get; set; }
+        public int Type { get; set; } = -1;
+    }
+
+    private sealed class FakePlayer
+    {
+        public bool active = true;
+        public FakeVector position = new();
+        public FakeVector velocity = new();
+        public float gfxOffY;
+        public int height = 42;
+        public FakeMount mount = new();
+        public int itemAnimation;
+        public FakeVector itemLocation = new();
+        public float itemRotation = 0f;
+    }
+
+    private static class FakeMain
+    {
+        public static bool gameMenu;
+        public static bool gamePaused;
+        public static FakePlayer[] player = Array.Empty<FakePlayer>();
+    }
 }

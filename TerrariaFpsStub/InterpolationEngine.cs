@@ -27,6 +27,7 @@ namespace TerrariaFpsStub
         private delegate void WriteFullDelegate(object obj, float px, float py, float rot, float offY);
         private delegate void ReadSwingDelegate(object player, out int anim, out float lx, out float ly, out float rot);
         private delegate void WriteSwingDelegate(object player, float lx, float ly, float rot);
+        private delegate void ReadPlayerStateDelegate(object player, out int mountActive, out int mountType, out int height);
 
         private sealed class EntityPool
         {
@@ -39,6 +40,7 @@ namespace TerrariaFpsStub
             public readonly bool HasGfxOffY;
             public readonly bool TrackTeleport;
 
+            private readonly ReadPlayerStateDelegate _readPlayerState;
             private float[] _prevX = Array.Empty<float>();
             private float[] _prevY = Array.Empty<float>();
             private float[] _curX = Array.Empty<float>();
@@ -48,6 +50,10 @@ namespace TerrariaFpsStub
             private float[] _prevOff = Array.Empty<float>();
             private float[] _curOff = Array.Empty<float>();
             private bool[] _seen = Array.Empty<bool>();
+            private int[] _prevMountActive = Array.Empty<int>();
+            private int[] _prevMountType = Array.Empty<int>();
+            private int[] _prevHeight = Array.Empty<int>();
+            private bool[] _stateChanged = Array.Empty<bool>();
 
             private float[] _prevFrameX = Array.Empty<float>();
             private float[] _prevFrameY = Array.Empty<float>();
@@ -65,6 +71,8 @@ namespace TerrariaFpsStub
             public int TouchedCount;
             public bool DisabledDueToError;
 
+            public bool TracksPlayerState => _readPlayerState != null;
+
             public EntityPool(
                 string name,
                 FieldInfo arrayField,
@@ -73,7 +81,8 @@ namespace TerrariaFpsStub
                 WriteFullDelegate write,
                 bool hasRotation,
                 bool hasGfxOffY,
-                bool trackTeleport)
+                bool trackTeleport,
+                ReadPlayerStateDelegate readPlayerState = null)
             {
                 Name = name;
                 ArrayField = arrayField;
@@ -83,6 +92,7 @@ namespace TerrariaFpsStub
                 HasRotation = hasRotation;
                 HasGfxOffY = hasGfxOffY;
                 TrackTeleport = trackTeleport;
+                _readPlayerState = readPlayerState;
             }
 
             private void EnsureCapacity(int len)
@@ -97,6 +107,10 @@ namespace TerrariaFpsStub
                 _prevOff = new float[len];
                 _curOff = new float[len];
                 _seen = new bool[len];
+                _prevMountActive = new int[len];
+                _prevMountType = new int[len];
+                _prevHeight = new int[len];
+                _stateChanged = new bool[len];
 
                 _prevFrameX = new float[len];
                 _prevFrameY = new float[len];
@@ -128,6 +142,7 @@ namespace TerrariaFpsStub
                     for (int i = 0; i < len; i++)
                     {
                         _touched[i] = false;
+                        _stateChanged[i] = false;
                         object item = fastArr != null ? fastArr[i] : arr.GetValue(i);
                         if (item == null)
                         {
@@ -158,9 +173,25 @@ namespace TerrariaFpsStub
                             _prevFrameY[i] = cy;
                         }
 
+                        bool stateChanged = false;
                         if (tickRan)
                         {
-                            bool carry = continuous && !teleported && _seen[i];
+                            if (_readPlayerState != null)
+                            {
+                                _readPlayerState(item, out int mountActive, out int mountType, out int height);
+                                if (_seen[i] &&
+                                    (_prevMountActive[i] != mountActive ||
+                                     _prevMountType[i] != mountType ||
+                                     _prevHeight[i] != height))
+                                {
+                                    stateChanged = true;
+                                }
+                                _prevMountActive[i] = mountActive;
+                                _prevMountType[i] = mountType;
+                                _prevHeight[i] = height;
+                            }
+
+                            bool carry = continuous && !teleported && !stateChanged && _seen[i];
                             _prevX[i] = carry ? _curX[i] : cx;
                             _prevY[i] = carry ? _curY[i] : cy;
                             _curX[i] = cx;
@@ -178,6 +209,7 @@ namespace TerrariaFpsStub
                             }
                             _seen[i] = true;
                         }
+                        _stateChanged[i] = stateChanged;
 
                         _origX[i] = cx;
                         _origY[i] = cy;
@@ -235,6 +267,12 @@ namespace TerrariaFpsStub
                     DisabledDueToError = true;
                     StubLogger.Error($"EntityPool '{Name}' disabled after Apply error", ex);
                 }
+            }
+
+            public bool WasStateChanged(int index)
+            {
+                if (DisabledDueToError) return false;
+                return index >= 0 && index < _stateChanged.Length && _stateChanged[index];
             }
 
             public void Restore()
@@ -301,6 +339,7 @@ namespace TerrariaFpsStub
 
         private sealed class PlayerSwingTracker
         {
+            private readonly EntityPool _playerPool;
             private readonly FieldInfo _playerArrayField;
             private readonly GetStaticArrayDelegate _getArray;
             private readonly ReadSwingDelegate _readSwing;
@@ -327,8 +366,9 @@ namespace TerrariaFpsStub
             private int _touchedCount;
             private bool _disabled;
 
-            public PlayerSwingTracker(FieldInfo playerArrayField, GetStaticArrayDelegate getArray, ReadFullDelegate readActive, ReadSwingDelegate readSwing, WriteSwingDelegate writeSwing)
+            public PlayerSwingTracker(EntityPool playerPool, FieldInfo playerArrayField, GetStaticArrayDelegate getArray, ReadFullDelegate readActive, ReadSwingDelegate readSwing, WriteSwingDelegate writeSwing)
             {
+                _playerPool = playerPool;
                 _playerArrayField = playerArrayField;
                 _getArray = getArray;
                 _readActive = readActive;
@@ -379,7 +419,8 @@ namespace TerrariaFpsStub
                             _lastAnim[i] = anim;
                             if (swinging)
                             {
-                                bool carry = continuous && _seen[i];
+                                bool stateChanged = _playerPool != null && _playerPool.WasStateChanged(i);
+                                bool carry = continuous && !stateChanged && _seen[i];
                                 _prevX[i] = carry ? _curX[i] : lx;
                                 _prevY[i] = carry ? _curY[i] : ly;
                                 _curX[i] = lx;
@@ -491,7 +532,7 @@ namespace TerrariaFpsStub
                 if (gamePausedField != null && gamePausedField.FieldType == typeof(bool))
                     _getGamePaused = BuildStaticBoolGetter(gamePausedField);
 
-                _players = TryCreatePool(mainType, "player", hasRotation: false, hasGfxOffY: true, trackTeleport: true);
+                _players = TryCreatePool(mainType, "player", hasRotation: false, hasGfxOffY: true, trackTeleport: true, trackPlayerState: true);
                 _playerSwing = TryCreatePlayerSwing(mainType, _players);
                 _npcs = TryCreatePool(mainType, "npc", hasRotation: true, hasGfxOffY: true, trackTeleport: true);
                 _projectiles = TryCreatePool(mainType, "projectile", hasRotation: true, hasGfxOffY: true, trackTeleport: true);
@@ -502,6 +543,7 @@ namespace TerrariaFpsStub
                 IsBound = _players != null || _npcs != null || _projectiles != null;
                 StubLogger.Info(
                     $"InterpolationEngine bound: player={_players != null}, swing={_playerSwing != null}, " +
+                    $"mountState={_players != null && _players.TracksPlayerState}, " +
                     $"npc={_npcs != null}, proj={_projectiles != null}, item={_items != null}, " +
                     $"gore={_gores != null}, dust={_dusts != null}");
             }
@@ -569,7 +611,7 @@ namespace TerrariaFpsStub
             return a;
         }
 
-        private static EntityPool TryCreatePool(Type mainType, string staticFieldName, bool hasRotation, bool hasGfxOffY, bool trackTeleport)
+        private static EntityPool TryCreatePool(Type mainType, string staticFieldName, bool hasRotation, bool hasGfxOffY, bool trackTeleport, bool trackPlayerState = false)
         {
             try
             {
@@ -583,7 +625,8 @@ namespace TerrariaFpsStub
                 if (elemType == null) return null;
 
                 var activeField = FindFieldInHierarchy(elemType, "active", InstanceAny);
-                var activeGetter = activeField == null ? FindBoolPropertyGetterInHierarchy(elemType, "active", InstanceAny) : null;
+                if (activeField != null && activeField.FieldType != typeof(bool)) activeField = null;
+                var activeGetter = activeField == null ? FindPropertyGetterInHierarchy(elemType, "active", typeof(bool), InstanceAny) : null;
                 var posField = FindFieldInHierarchy(elemType, "position", InstanceAny);
                 var velField = FindFieldInHierarchy(elemType, "velocity", InstanceAny);
                 if ((activeField == null && activeGetter == null) || posField == null) return null;
@@ -602,7 +645,8 @@ namespace TerrariaFpsStub
                 var read = BuildFullReader(elemType, activeField, activeGetter, posField, velField, xField, yField, rotField, offField);
                 var write = BuildFullWriter(elemType, posField, xField, yField, rotField, offField);
                 var getArray = BuildStaticArrayGetter(arrayField);
-                return new EntityPool(staticFieldName, arrayField, getArray, read, write, rotField != null, offField != null, trackTeleport);
+                var readPlayerState = trackPlayerState ? TryBuildPlayerStateReader(elemType) : null;
+                return new EntityPool(staticFieldName, arrayField, getArray, read, write, rotField != null, offField != null, trackTeleport, readPlayerState);
             }
             catch (Exception ex)
             {
@@ -631,7 +675,7 @@ namespace TerrariaFpsStub
 
                 var readSwing = BuildSwingReader(elemType, animField, locField, xField, yField, rotField);
                 var writeSwing = BuildSwingWriter(elemType, locField, xField, yField, rotField);
-                return new PlayerSwingTracker(playerPool.ArrayField, playerPool.GetArray, playerPool.Read, readSwing, writeSwing);
+                return new PlayerSwingTracker(playerPool, playerPool.ArrayField, playerPool.GetArray, playerPool.Read, readSwing, writeSwing);
             }
             catch (Exception ex)
             {
@@ -650,18 +694,178 @@ namespace TerrariaFpsStub
             return null;
         }
 
-        private static MethodInfo FindBoolPropertyGetterInHierarchy(Type type, string propName, BindingFlags flags)
+        private static MethodInfo FindPropertyGetterInHierarchy(Type type, string propName, Type propType, BindingFlags flags)
         {
             for (Type t = type; t != null && t != typeof(object); t = t.BaseType)
             {
                 var pi = t.GetProperty(propName, flags | BindingFlags.DeclaredOnly);
-                if (pi != null && pi.PropertyType == typeof(bool))
+                if (pi != null && pi.PropertyType == propType)
                 {
                     var getter = pi.GetGetMethod(true);
                     if (getter != null) return getter;
                 }
             }
             return null;
+        }
+
+        private static ReadPlayerStateDelegate TryBuildPlayerStateReader(Type playerType)
+        {
+            try
+            {
+                const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+                var mountField = FindFieldInHierarchy(playerType, "mount", InstanceAny);
+                if (mountField != null && !mountField.FieldType.IsClass) mountField = null;
+
+                var heightField = FindFieldInHierarchy(playerType, "height", InstanceAny);
+                if (heightField != null && heightField.FieldType != typeof(int)) heightField = null;
+                var heightGetter = heightField == null
+                    ? FindPropertyGetterInHierarchy(playerType, "height", typeof(int), InstanceAny)
+                    : null;
+
+                Type mountType = mountField?.FieldType;
+                FieldInfo activeField = null;
+                MethodInfo activeGetter = null;
+                FieldInfo typeField = null;
+                MethodInfo typeGetter = null;
+
+                if (mountType != null)
+                {
+                    activeField = FindFieldInHierarchy(mountType, "Active", InstanceAny);
+                    if (activeField != null && activeField.FieldType != typeof(bool)) activeField = null;
+                    if (activeField == null)
+                        activeGetter = FindPropertyGetterInHierarchy(mountType, "Active", typeof(bool), InstanceAny);
+
+                    typeField = FindFieldInHierarchy(mountType, "Type", InstanceAny);
+                    if (typeField != null && typeField.FieldType != typeof(int)) typeField = null;
+                    if (typeField == null)
+                        typeGetter = FindPropertyGetterInHierarchy(mountType, "Type", typeof(int), InstanceAny);
+                }
+
+                bool hasMountSignal = mountField != null &&
+                    (activeField != null || activeGetter != null || typeField != null || typeGetter != null);
+                bool hasHeightSignal = heightField != null || heightGetter != null;
+                if (!hasMountSignal && !hasHeightSignal)
+                {
+                    StubLogger.Warn("Player mount transition tracking unavailable (height and mount state not found).");
+                    return null;
+                }
+
+                var dm = new DynamicMethod(
+                    "ReadPlayerState_" + playerType.Name,
+                    typeof(void),
+                    new[]
+                    {
+                        typeof(object),
+                        typeof(int).MakeByRefType(),
+                        typeof(int).MakeByRefType(),
+                        typeof(int).MakeByRefType()
+                    },
+                    playerType.Module,
+                    true);
+
+                var il = dm.GetILGenerator();
+                var typed = il.DeclareLocal(playerType);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Castclass, playerType);
+                il.Emit(OpCodes.Stloc, typed);
+
+                // out int height
+                il.Emit(OpCodes.Ldarg_3);
+                if (heightField != null)
+                {
+                    il.Emit(OpCodes.Ldloc, typed);
+                    il.Emit(OpCodes.Ldfld, heightField);
+                }
+                else if (heightGetter != null)
+                {
+                    il.Emit(OpCodes.Ldloc, typed);
+                    il.Emit(OpCodes.Callvirt, heightGetter);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Ldc_I4_0);
+                }
+                il.Emit(OpCodes.Stind_I4);
+
+                if (hasMountSignal)
+                {
+                    var mountLocal = il.DeclareLocal(mountType);
+                    il.Emit(OpCodes.Ldloc, typed);
+                    il.Emit(OpCodes.Ldfld, mountField);
+                    il.Emit(OpCodes.Stloc, mountLocal);
+
+                    var mountNull = il.DefineLabel();
+                    var mountDone = il.DefineLabel();
+                    il.Emit(OpCodes.Ldloc, mountLocal);
+                    il.Emit(OpCodes.Brfalse, mountNull);
+
+                    // out int mountActive
+                    il.Emit(OpCodes.Ldarg_1);
+                    if (activeField != null)
+                    {
+                        il.Emit(OpCodes.Ldloc, mountLocal);
+                        il.Emit(OpCodes.Ldfld, activeField);
+                    }
+                    else if (activeGetter != null)
+                    {
+                        il.Emit(OpCodes.Ldloc, mountLocal);
+                        il.Emit(OpCodes.Callvirt, activeGetter);
+                    }
+                    else
+                    {
+                        il.Emit(OpCodes.Ldc_I4_0);
+                    }
+                    il.Emit(OpCodes.Stind_I4);
+
+                    // out int mountType
+                    il.Emit(OpCodes.Ldarg_2);
+                    if (typeField != null)
+                    {
+                        il.Emit(OpCodes.Ldloc, mountLocal);
+                        il.Emit(OpCodes.Ldfld, typeField);
+                    }
+                    else if (typeGetter != null)
+                    {
+                        il.Emit(OpCodes.Ldloc, mountLocal);
+                        il.Emit(OpCodes.Callvirt, typeGetter);
+                    }
+                    else
+                    {
+                        il.Emit(OpCodes.Ldc_I4_M1);
+                    }
+                    il.Emit(OpCodes.Stind_I4);
+
+                    il.Emit(OpCodes.Br, mountDone);
+
+                    il.MarkLabel(mountNull);
+                    il.Emit(OpCodes.Ldarg_1);
+                    il.Emit(OpCodes.Ldc_I4_0);
+                    il.Emit(OpCodes.Stind_I4);
+                    il.Emit(OpCodes.Ldarg_2);
+                    il.Emit(OpCodes.Ldc_I4_M1);
+                    il.Emit(OpCodes.Stind_I4);
+
+                    il.MarkLabel(mountDone);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Ldarg_1);
+                    il.Emit(OpCodes.Ldc_I4_0);
+                    il.Emit(OpCodes.Stind_I4);
+                    il.Emit(OpCodes.Ldarg_2);
+                    il.Emit(OpCodes.Ldc_I4_M1);
+                    il.Emit(OpCodes.Stind_I4);
+                }
+
+                il.Emit(OpCodes.Ret);
+                return (ReadPlayerStateDelegate)dm.CreateDelegate(typeof(ReadPlayerStateDelegate));
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn($"Could not bind player mount transition tracking: {ex.Message}");
+                return null;
+            }
         }
 
         private static GetStaticBoolDelegate BuildStaticBoolGetter(FieldInfo field)
