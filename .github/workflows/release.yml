@@ -86,6 +86,12 @@ jobs:
             out/unlockfps_terraria.exe
             out/SHA256SUMS.txt
 
+      - name: Sync custom release notes on existing releases
+        if: steps.version.outputs.has_notes == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ steps.version.outputs.tag }}" --notes-file "${{ steps.version.outputs.notes_path }}"
+
       - name: Create GitHub Release (auto-generated notes)
         if: steps.version.outputs.has_notes != 'true'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
