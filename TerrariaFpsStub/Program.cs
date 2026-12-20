@@ -4,11 +4,21 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace TerrariaFpsStub
 {
     internal static class Program
     {
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+
         [STAThread]
         public static int Main(string[] args)
         {
@@ -44,44 +54,102 @@ namespace TerrariaFpsStub
                     domainSetup.ConfigurationFile = configPath;
                 }
 
+                StartExitWatchdog();
+
                 AppDomain terrariaDomain = AppDomain.CreateDomain("TerrariaHostDomain", null, domainSetup);
-                try
-                {
-                    var bootstrap = (StubBootstrap)terrariaDomain.CreateInstanceFromAndUnwrap(
-                        stubPath,
-                        typeof(StubBootstrap).FullName);
+                var bootstrap = (StubBootstrap)terrariaDomain.CreateInstanceFromAndUnwrap(
+                    stubPath,
+                    typeof(StubBootstrap).FullName);
 
-                    bootstrap.Initialize(
-                        options.GamePath,
-                        stubDir,
-                        options.PipeName,
-                        options.TargetFps,
-                        options.PowerSaveEnabled,
-                        options.PowerSaveFps,
-                        options.EnableInterpolation,
-                        options.InterpolateEntities,
-                        options.InterpolateGore,
-                        options.ForceFrameSkipOff);
+                bootstrap.Initialize(
+                    options.GamePath,
+                    stubDir,
+                    options.PipeName,
+                    options.TargetFps,
+                    options.PowerSaveEnabled,
+                    options.PowerSaveFps,
+                    options.EnableInterpolation,
+                    options.InterpolateEntities,
+                    options.InterpolateGore,
+                    options.ForceFrameSkipOff);
 
-                    int exitCode = terrariaDomain.ExecuteAssembly(options.GamePath, options.GameArgs);
-                    bootstrap.Shutdown();
-                    return exitCode;
-                }
-                finally
-                {
-                    try
-                    {
-                        AppDomain.Unload(terrariaDomain);
-                    }
-                    catch
-                    {
-                    }
-                }
+                int exitCode = terrariaDomain.ExecuteAssembly(options.GamePath, options.GameArgs);
+
+                // Do not run Harmony teardown or AppDomain.Unload here. Unloading a domain that
+                // hosted XNA/WinForms/Steamworks can block indefinitely, leaving TerrariaFpsStub.exe
+                // alive after the game window closes (Steam then keeps showing the game as running).
+                // Ending the host process reclaims the domain, patches, pipe and timer state cleanly.
+                StubLogger.Info($"Terraria exited (exit code {exitCode}); terminating runtime host.");
+                TerminateSelf(exitCode);
+                return exitCode;
             }
             catch (Exception ex)
             {
                 StubLogger.Error("Unhandled fatal error in TerrariaFpsStub", ex);
+                TerminateSelf(1);
                 return 1;
+            }
+        }
+
+        private static void TerminateSelf(int exitCode)
+        {
+            // Managed shutdown can stall while disposing XNA/WinForms/Steamworks resources.
+            // TerminateProcess is immediate; Environment.Exit is only a fallback if it fails.
+            try
+            {
+                TerminateProcess(GetCurrentProcess(), unchecked((uint)exitCode));
+            }
+            catch
+            {
+            }
+            Environment.Exit(exitCode);
+        }
+
+        /// <summary>
+        /// Fallback for shutdown paths that stall after the game window closes (for example while
+        /// XNA/Steamworks dispose native resources). Normal exit returns from ExecuteAssembly and
+        /// terminates immediately; this watchdog force-ends the process if that never happens.
+        /// </summary>
+        private static void StartExitWatchdog()
+        {
+            var thread = new Thread(ExitWatchdogLoop)
+            {
+                Name = "TerrariaFpsStub.ExitWatchdog",
+                IsBackground = true
+            };
+            thread.Start();
+        }
+
+        private static void ExitWatchdogLoop()
+        {
+            try
+            {
+                IntPtr gameWindow = IntPtr.Zero;
+                using (Process current = Process.GetCurrentProcess())
+                {
+                    while (gameWindow == IntPtr.Zero)
+                    {
+                        current.Refresh();
+                        gameWindow = current.MainWindowHandle;
+                        if (gameWindow == IntPtr.Zero)
+                        {
+                            Thread.Sleep(250);
+                        }
+                    }
+                }
+
+                while (IsWindow(gameWindow))
+                {
+                    Thread.Sleep(250);
+                }
+
+                StubLogger.Info("Terraria window closed; waiting for runtime host exit...");
+                Thread.Sleep(5000);
+                StubLogger.Warn("Runtime host did not exit after game window closed; forcing process termination.");
+                TerminateSelf(0);
+            }
+            catch
+            {
             }
         }
     }
