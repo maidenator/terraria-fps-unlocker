@@ -16,7 +16,8 @@ public class IpcProtocolTests
             Interpolation = true,
             InterpolateEntities = false,
             InterpolateGore = true,
-            FrameSkipOff = true
+            FrameSkipOff = true,
+            EnableProfiler = true
         });
 
         var values = new Dictionary<string, string>();
@@ -31,6 +32,7 @@ public class IpcProtocolTests
         Assert.Equal("0", values["interp_ent"]);
         Assert.Equal("1", values["interp_gore"]);
         Assert.Equal("1", values["frameskip_off"]);
+        Assert.Equal("1", values["profiler"]);
     }
 
     [Theory]

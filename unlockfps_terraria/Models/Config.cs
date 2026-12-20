@@ -28,6 +28,7 @@ public sealed class Config
     public bool InterpolateEntities { get; set; } = true;
     public bool InterpolateGore { get; set; } = true;
     public bool ForceFrameSkipOff { get; set; } = true;
+    public bool EnableProfiler { get; set; } = false;
 
     public string AdditionalCommandLine { get; set; } = string.Empty;
 

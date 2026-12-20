@@ -25,6 +25,7 @@
     <Compile Include="..\..\TerrariaFpsStub\StubLaunchOptions.cs" Link="Stub\StubLaunchOptions.cs" />
     <Compile Include="..\..\TerrariaFpsStub\InterpolationEngine.cs" Link="Stub\InterpolationEngine.cs" />
     <Compile Include="..\..\TerrariaFpsStub\RuntimeSettings.cs" Link="Stub\RuntimeSettings.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\FrameProfiler.cs" Link="Stub\FrameProfiler.cs" />
   </ItemGroup>
 
 </Project>

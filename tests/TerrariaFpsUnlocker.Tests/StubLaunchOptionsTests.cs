@@ -19,6 +19,7 @@ public class StubLaunchOptionsTests
             "--interp-ent", "0",
             "--interp-gore", "1",
             "--frameskip-off", "1",
+            "--profiler", "1",
             "--", "-skipintro", "second arg"
         });
 
@@ -31,6 +32,7 @@ public class StubLaunchOptionsTests
         Assert.False(opts.InterpolateEntities);
         Assert.True(opts.InterpolateGore);
         Assert.True(opts.ForceFrameSkipOff);
+        Assert.True(opts.EnableProfiler);
         Assert.Equal(new[] { "-skipintro", "second arg" }, opts.GameArgs);
     }
 
@@ -44,6 +46,7 @@ public class StubLaunchOptionsTests
         Assert.True(opts.PowerSaveEnabled);
         Assert.Equal(30, opts.PowerSaveFps);
         Assert.True(opts.EnableInterpolation);
+        Assert.False(opts.EnableProfiler);
         Assert.Empty(opts.GameArgs);
     }
 }

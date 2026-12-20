@@ -150,6 +150,10 @@ namespace TerrariaFpsStub
                         if (IpcProtocol.TryParseBool(val, out bool frameSkipOff))
                             _settings.ForceFrameSkipOff = frameSkipOff;
                         break;
+                    case "profiler":
+                        if (IpcProtocol.TryParseBool(val, out bool enableProfiler))
+                            _settings.EnableProfiler = enableProfiler;
+                        break;
                 }
             });
         }

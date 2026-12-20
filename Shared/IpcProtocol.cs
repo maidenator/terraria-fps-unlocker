@@ -18,6 +18,7 @@ namespace TerrariaFpsShared
         public bool InterpolateEntities;
         public bool InterpolateGore;
         public bool FrameSkipOff;
+        public bool EnableProfiler;
     }
 
     public sealed class IpcTelemetryMessage
@@ -40,7 +41,7 @@ namespace TerrariaFpsShared
             if (msg == null) throw new ArgumentNullException(nameof(msg));
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "CONFIG|v={0}|fps={1}|powersave={2}|powersavefps={3}|interp={4}|interp_ent={5}|interp_gore={6}|frameskip_off={7}",
+                "CONFIG|v={0}|fps={1}|powersave={2}|powersavefps={3}|interp={4}|interp_ent={5}|interp_gore={6}|frameskip_off={7}|profiler={8}",
                 Version,
                 msg.Fps,
                 msg.PowerSave ? 1 : 0,
@@ -48,7 +49,8 @@ namespace TerrariaFpsShared
                 msg.Interpolation ? 1 : 0,
                 msg.InterpolateEntities ? 1 : 0,
                 msg.InterpolateGore ? 1 : 0,
-                msg.FrameSkipOff ? 1 : 0);
+                msg.FrameSkipOff ? 1 : 0,
+                msg.EnableProfiler ? 1 : 0);
         }
 
         public static string BuildTelemetry(IpcTelemetryMessage msg)

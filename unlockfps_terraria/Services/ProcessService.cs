@@ -23,6 +23,8 @@ public sealed class ProcessService : IDisposable
     public GameRunState State => _state;
     public string StubLogPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaFpsUnlocker", "stub.log");
+    public string ProfilerCsvPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaFpsUnlocker", "profiler.csv");
 
     public event Action<GameRunState>? StateChanged;
     public event Action? GameExited;
@@ -401,7 +403,8 @@ public sealed class ProcessService : IDisposable
             "--interp", cfg.EnableInterpolation ? "1" : "0",
             "--interp-ent", cfg.InterpolateEntities ? "1" : "0",
             "--interp-gore", cfg.InterpolateGore ? "1" : "0",
-            "--frameskip-off", cfg.ForceFrameSkipOff ? "1" : "0"
+            "--frameskip-off", cfg.ForceFrameSkipOff ? "1" : "0",
+            "--profiler", cfg.EnableProfiler ? "1" : "0"
         };
 
         if (!string.IsNullOrWhiteSpace(cfg.AdditionalCommandLine))

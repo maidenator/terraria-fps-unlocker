@@ -41,6 +41,7 @@ public class ProcessServiceTests
             InterpolateEntities = false,
             InterpolateGore = true,
             ForceFrameSkipOff = true,
+            EnableProfiler = true,
             AdditionalCommandLine = "-skipintro \"my arg\""
         };
 
@@ -53,6 +54,7 @@ public class ProcessServiceTests
         Assert.Equal("1", args[args.IndexOf("--powersave") + 1]);
         Assert.Equal("20", args[args.IndexOf("--powersavefps") + 1]);
         Assert.Equal("0", args[args.IndexOf("--interp-ent") + 1]);
+        Assert.Equal("1", args[args.IndexOf("--profiler") + 1]);
 
         int separator = args.IndexOf("--");
         Assert.True(separator > 0);

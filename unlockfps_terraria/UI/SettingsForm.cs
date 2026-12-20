@@ -30,6 +30,7 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _chkInterpEntities;
     private readonly CheckBox _chkInterpGore;
     private readonly CheckBox _chkForceFrameSkipOff;
+    private readonly CheckBox _chkEnableProfiler;
 
     public SettingsForm(ConfigService configService, GameLocatorService gameLocator)
     {
@@ -41,7 +42,7 @@ public sealed class SettingsForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(460, 345);
+        ClientSize = new Size(460, 370);
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -49,7 +50,7 @@ public sealed class SettingsForm : Form
         var tabs = new TabControl
         {
             Location = new Point(12, 12),
-            Size = new Size(436, 282)
+            Size = new Size(436, 306)
         };
 
         // --- Tab 1: General ---
@@ -133,24 +134,25 @@ public sealed class SettingsForm : Form
         _chkInterpEntities = new CheckBox { Text = "Interpolate Entities (Players, Swing, NPCs, Projectiles, Items, Dust)", Location = new Point(32, 48), AutoSize = true };
         _chkInterpGore = new CheckBox { Text = "Interpolate Gore effects", Location = new Point(32, 76), AutoSize = true };
         _chkForceFrameSkipOff = new CheckBox { Text = "Force Frame Skip OFF (required for >60 FPS rendering)", Location = new Point(12, 112), AutoSize = true };
+        _chkEnableProfiler = new CheckBox { Text = "Enable Frame Profiler (logs per-pass timings to stub.log && CSV)", Location = new Point(12, 140), AutoSize = true };
 
         var lblNote = new Label
         {
             Text = "How it works: Terraria's native 60 Hz accumulator and VSync run untouched while Main.DoDraw interpolates entity positions, rotations, gfxOffY, weapon swings, and the camera pan (scope zoom) between ticks (guarded against mid-draw teleports). In Color lighting mode, lighting stages run at a 15 Hz vanilla cadence to cut CPU overhead. Terraria.exe is never modified on disk.",
-            Location = new Point(12, 150),
-            Size = new Size(404, 86),
+            Location = new Point(12, 174),
+            Size = new Size(404, 92),
             ForeColor = SystemColors.GrayText
         };
 
-        tabEngine.Controls.AddRange([_chkEnableInterp, _chkInterpEntities, _chkInterpGore, _chkForceFrameSkipOff, lblNote]);
+        tabEngine.Controls.AddRange([_chkEnableInterp, _chkInterpEntities, _chkInterpGore, _chkForceFrameSkipOff, _chkEnableProfiler, lblNote]);
         tabs.TabPages.Add(tabEngine);
 
         Controls.Add(tabs);
 
-        var btnSave = new Button { Text = "Save", Location = new Point(286, 306), Size = new Size(78, 28), DialogResult = DialogResult.OK };
+        var btnSave = new Button { Text = "Save", Location = new Point(286, 330), Size = new Size(78, 28), DialogResult = DialogResult.OK };
         btnSave.Click += (_, _) => SaveAndClose();
 
-        var btnCancel = new Button { Text = "Cancel", Location = new Point(370, 306), Size = new Size(78, 28), DialogResult = DialogResult.Cancel };
+        var btnCancel = new Button { Text = "Cancel", Location = new Point(370, 330), Size = new Size(78, 28), DialogResult = DialogResult.Cancel };
 
         AcceptButton = btnSave;
         CancelButton = btnCancel;
@@ -181,6 +183,7 @@ public sealed class SettingsForm : Form
         _chkInterpEntities.Checked = cfg.InterpolateEntities;
         _chkInterpGore.Checked = cfg.InterpolateGore;
         _chkForceFrameSkipOff.Checked = cfg.ForceFrameSkipOff;
+        _chkEnableProfiler.Checked = cfg.EnableProfiler;
 
         UpdateEnabledStates();
     }
@@ -258,6 +261,7 @@ public sealed class SettingsForm : Form
             cfg.InterpolateEntities = _chkInterpEntities.Checked;
             cfg.InterpolateGore = _chkInterpGore.Checked;
             cfg.ForceFrameSkipOff = _chkForceFrameSkipOff.Checked;
+            cfg.EnableProfiler = _chkEnableProfiler.Checked;
         });
     }
 }

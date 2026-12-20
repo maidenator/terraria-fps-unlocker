@@ -71,7 +71,8 @@ namespace TerrariaFpsStub
                     options.EnableInterpolation,
                     options.InterpolateEntities,
                     options.InterpolateGore,
-                    options.ForceFrameSkipOff);
+                    options.ForceFrameSkipOff,
+                    options.EnableProfiler);
 
                 int exitCode = terrariaDomain.ExecuteAssembly(options.GamePath, options.GameArgs);
 
@@ -194,7 +195,8 @@ namespace TerrariaFpsStub
             bool enableInterpolation,
             bool interpolateEntities,
             bool interpolateGore,
-            bool forceFrameSkipOff)
+            bool forceFrameSkipOff,
+            bool enableProfiler)
         {
             // Append to the log already seeded by the default AppDomain (do not truncate it).
             StubLogger.Initialize(reset: false);
@@ -244,7 +246,8 @@ namespace TerrariaFpsStub
                 EnableInterpolation = enableInterpolation,
                 InterpolateEntities = interpolateEntities,
                 InterpolateGore = interpolateGore,
-                ForceFrameSkipOff = forceFrameSkipOff
+                ForceFrameSkipOff = forceFrameSkipOff,
+                EnableProfiler = enableProfiler
             };
 
             _ipcClient = new IpcClient(pipeName, settings);

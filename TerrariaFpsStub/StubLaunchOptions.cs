@@ -17,6 +17,7 @@ namespace TerrariaFpsStub
         public bool InterpolateEntities = true;
         public bool InterpolateGore = true;
         public bool ForceFrameSkipOff = true;
+        public bool EnableProfiler = false;
         public string[] GameArgs = Array.Empty<string>();
 
         public static StubLaunchOptions Parse(string[] args)
@@ -81,6 +82,10 @@ namespace TerrariaFpsStub
                         break;
                     case "--frameskip-off":
                         opts.ForceFrameSkipOff = v == "1";
+                        i++;
+                        break;
+                    case "--profiler":
+                        opts.EnableProfiler = v == "1";
                         i++;
                         break;
                 }

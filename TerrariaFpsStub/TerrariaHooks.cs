@@ -28,6 +28,9 @@ namespace TerrariaFpsStub
         private static RuntimeSettings _settings;
         private static InterpolationEngine _interpolation;
         private static FramePacer _pacer;
+        private static FrameProfiler _profiler;
+        private static ProfilerCsvWriter _profilerCsv;
+        private static bool _lastProfilerEnabled;
         private static bool _mainHooksInstalled;
         private static bool _interpolationCoreBound;
         private static bool _lightingCadencePatched;
@@ -110,6 +113,8 @@ namespace TerrariaFpsStub
             _settings = settings;
             _interpolation = new InterpolationEngine();
             _pacer = new FramePacer();
+            _profiler = new FrameProfiler();
+            _profilerCsv = new ProfilerCsvWriter(FrameProfiler.DefaultCsvPath);
             _harmony = new Harmony("com.terrariafpsunlocker.hooks");
 
             _detectedGameVersion = ReadGameVersion(gamePath);
@@ -669,6 +674,28 @@ namespace TerrariaFpsStub
                 StubLogger.Info("Splash finished — TerrariaHighFPS-style interpolation active.");
             }
 
+            bool profilerEnabled = _settings.EnableProfiler;
+            if (profilerEnabled != _lastProfilerEnabled)
+            {
+                _lastProfilerEnabled = profilerEnabled;
+                if (profilerEnabled)
+                {
+                    FrameProfilerHooks.EnsureInstalled(_harmony, _terrariaAssembly, _profiler);
+                    _profiler?.Reset();
+                    if (_profiler != null) _profiler.Enabled = true;
+                    StubLogger.Info($"FrameProfiler enabled (logging every 3s to stub.log and '{FrameProfiler.DefaultCsvPath}').");
+                }
+                else
+                {
+                    if (_profiler != null)
+                    {
+                        _profiler.Enabled = false;
+                        _profiler.Reset();
+                    }
+                    StubLogger.Info("FrameProfiler disabled.");
+                }
+            }
+
             // Detect whether a logic tick ran since the last drawn frame via Main.GameUpdateCount.
             uint updateCount = ReadGameUpdateCount();
             uint tickDelta = _haveUpdateCount ? updateCount - _lastUpdateCount : 0u;
@@ -700,7 +727,15 @@ namespace TerrariaFpsStub
             // Fraction of the way from the previous tick to the next one, in [0, 1].
             double accum = ReadUpdateTimeAccumulator();
             float t = _targetFrameTime > 0.0 ? (float)(accum / _targetFrameTime) : 0f;
-            _interpolation.PreDraw(t, tickRan, continuous, _settings);
+            _profiler?.Begin(ProfilePass.Interp);
+            try
+            {
+                _interpolation.PreDraw(t, tickRan, continuous, _settings);
+            }
+            finally
+            {
+                _profiler?.End(ProfilePass.Interp);
+            }
         }
 
         private static Exception PostDrawFinalizer(Exception __exception)
@@ -711,6 +746,7 @@ namespace TerrariaFpsStub
                 StubLogger.Error("Exception inside DoDraw", __exception);
             }
 
+            _profiler?.Begin(ProfilePass.Interp);
             try
             {
                 _interpolation?.PostDraw();
@@ -718,12 +754,18 @@ namespace TerrariaFpsStub
             catch
             {
             }
+            finally
+            {
+                _profiler?.End(ProfilePass.Interp);
+            }
 
             long now = Stopwatch.GetTimestamp();
             if (_drawStartTimestamp != 0)
             {
-                _accDrawTicks += now - _drawStartTimestamp;
+                long drawTicks = now - _drawStartTimestamp;
+                _accDrawTicks += drawTicks;
                 _accDrawSamples++;
+                _profiler?.RecordFrameDraw(drawTicks);
                 _drawStartTimestamp = 0;
             }
 
@@ -861,11 +903,25 @@ namespace TerrariaFpsStub
                 double btwMs = _accBetweenSamples > 0 ? (_accBetweenTicks * ticksToMs / _accBetweenSamples) : 0;
                 double paceMs = _accPaceSamples > 0 ? (_accPaceTicks * ticksToMs / _accPaceSamples) : 0;
 
+                string lightingMode = ReadLightingMode();
                 StubLogger.Info(
                     $"Diag: fps={_settings.CurrentRenderFps:F1}, tps={_settings.CurrentUpdateTps:F1}, " +
                     $"menu={_settings.IsInGameMenu}, splash={IsShowingSplash()}, frameSkip={GetFrameSkipModeInt()}, " +
-                    $"lighting={ReadLightingMode()}, drw={drwMs:F2}ms, btw={btwMs:F2}ms, pace={paceMs:F2}ms, " +
+                    $"lighting={lightingMode}, drw={drwMs:F2}ms, btw={btwMs:F2}ms, pace={paceMs:F2}ms, " +
                     $"isActive={_settings.IsGameFocused}, target={_settings.GetEffectiveTargetFps()}");
+
+                if (_profiler != null && _profiler.Enabled)
+                {
+                    FrameProfilerReport report = _profiler.BuildReportAndReset(
+                        _settings.CurrentRenderFps,
+                        _settings.CurrentUpdateTps,
+                        _settings.IsInGameMenu,
+                        lightingMode);
+                    StubLogger.Info(report.SummaryLine);
+                    StubLogger.Info(report.PassesLine);
+                    StubLogger.Info(report.RenderTargetsLine);
+                    _profilerCsv?.WriteRow(report.CsvRow);
+                }
 
                 _accDrawTicks = _accBetweenTicks = _accPaceTicks = 0;
                 _accDrawSamples = _accBetweenSamples = _accPaceSamples = 0;

@@ -61,6 +61,7 @@ public sealed class MainForm : Form
         optionsMenu.DropDownItems.Add("&Settings...", null, (_, _) => OpenSettings());
         optionsMenu.DropDownItems.Add("Open &Game Folder", null, (_, _) => OpenGameFolder());
         optionsMenu.DropDownItems.Add("Open Stub &Log", null, (_, _) => OpenStubLog());
+        optionsMenu.DropDownItems.Add("Open &Profiler CSV", null, (_, _) => OpenProfilerCsv());
         optionsMenu.DropDownItems.Add("Copy &Diagnostics", null, (_, _) => CopyDiagnostics());
         optionsMenu.DropDownItems.Add(new ToolStripSeparator());
         _stopGameItem = new ToolStripMenuItem("S&top Terraria", null, (_, _) => _processService.StopGame()) { Enabled = false };
@@ -199,6 +200,8 @@ public sealed class MainForm : Form
         _trayStopItem = new ToolStripMenuItem("Stop Terraria", null, (_, _) => _processService.StopGame()) { Enabled = false };
         trayMenu.Items.Add(_trayStopItem);
         trayMenu.Items.Add("Settings...", null, (_, _) => OpenSettings());
+        trayMenu.Items.Add("Open Stub Log", null, (_, _) => OpenStubLog());
+        trayMenu.Items.Add("Open Profiler CSV", null, (_, _) => OpenProfilerCsv());
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Exit", null, (_, _) => ExitApplication());
 
@@ -527,6 +530,30 @@ public sealed class MainForm : Form
         }
     }
 
+    private void OpenProfilerCsv()
+    {
+        string csvPath = _processService.ProfilerCsvPath;
+        if (!File.Exists(csvPath))
+        {
+            MessageBox.Show(
+                this,
+                "No profiler CSV found yet. Enable 'Frame Profiler' in Settings → Terraria Engine while Terraria is running to generate profiler.csv.",
+                "Terraria FPS Unlocker",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(csvPath) { UseShellExecute = true });
+        }
+        catch
+        {
+            Process.Start(new ProcessStartInfo("notepad.exe", $"\"{csvPath}\"") { UseShellExecute = true });
+        }
+    }
+
     private void ShowAbout()
     {
         using var about = new AboutForm();
@@ -596,8 +623,9 @@ public sealed class MainForm : Form
             $"Config: targetFps={cfg.EffectiveConfiguredFps} uncapped={cfg.UncappedFps} " +
             $"powersave={cfg.UsePowerSave}({cfg.PowerSaveFps}) interp={cfg.EnableInterpolation} " +
             $"entities={cfg.InterpolateEntities} gore={cfg.InterpolateGore} frameskipOff={cfg.ForceFrameSkipOff} " +
-            $"priority={cfg.Priority}");
+            $"profiler={cfg.EnableProfiler} priority={cfg.Priority}");
         sb.AppendLine($"Stub log: {_processService.StubLogPath}");
+        sb.AppendLine($"Profiler CSV: {_processService.ProfilerCsvPath}");
         sb.AppendLine("--- stub log (last 80 lines) ---");
         try
         {

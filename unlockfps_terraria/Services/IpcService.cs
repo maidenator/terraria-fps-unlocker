@@ -155,7 +155,8 @@ public sealed class IpcService : IDisposable
             Interpolation = cfg.EnableInterpolation,
             InterpolateEntities = cfg.InterpolateEntities,
             InterpolateGore = cfg.InterpolateGore,
-            FrameSkipOff = cfg.ForceFrameSkipOff
+            FrameSkipOff = cfg.ForceFrameSkipOff,
+            EnableProfiler = cfg.EnableProfiler
         });
     }
 
