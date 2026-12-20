@@ -160,10 +160,63 @@ public class InterpolationEngineTests
         engine.PostDraw();
     }
 
+    [Fact]
+    public void CameraPan_InterpolatesBetweenTicksAndRestores()
+    {
+        var (engine, _, settings) = CreateBoundEngine();
+        FakeMain.CurrentPan = new FakeVector { X = 0f, Y = 0f };
+
+        engine.PreDraw(0f, tickRan: true, continuous: false, settings);
+        engine.PostDraw();
+
+        // Scope pan advances 24 px in this tick.
+        FakeMain.CurrentPan = new FakeVector { X = 24f, Y = 8f };
+        engine.PreDraw(0.5f, tickRan: true, continuous: true, settings);
+
+        Assert.Equal(12f, FakeMain.CurrentPan.X, 3);
+        Assert.Equal(4f, FakeMain.CurrentPan.Y, 3);
+
+        engine.PostDraw();
+        Assert.Equal(24f, FakeMain.CurrentPan.X, 3);
+        Assert.Equal(8f, FakeMain.CurrentPan.Y, 3);
+
+        // Mid-tick render frames use the stored samples without a new tick.
+        engine.PreDraw(1f, tickRan: false, continuous: true, settings);
+        Assert.Equal(24f, FakeMain.CurrentPan.X, 3);
+        Assert.Equal(8f, FakeMain.CurrentPan.Y, 3);
+        engine.PostDraw();
+    }
+
+    [Fact]
+    public void CameraPan_LargeJumpOrCameraTransition_Snaps()
+    {
+        var (engine, _, settings) = CreateBoundEngine();
+        FakeMain.CurrentPan = new FakeVector { X = 0f, Y = 0f };
+        FakeMain.cameraLerp = 0f;
+
+        engine.PreDraw(0f, tickRan: true, continuous: false, settings);
+        engine.PostDraw();
+
+        // Teleport-sized pan jump snaps immediately.
+        FakeMain.CurrentPan = new FakeVector { X = 600f, Y = 0f };
+        engine.PreDraw(0.25f, tickRan: true, continuous: true, settings);
+        Assert.Equal(600f, FakeMain.CurrentPan.X, 3);
+        engine.PostDraw();
+
+        // An active camera transition also snapshots instead of smoothing the pan.
+        FakeMain.cameraLerp = 0.5f;
+        FakeMain.CurrentPan = new FakeVector { X = 620f, Y = 0f };
+        engine.PreDraw(0.25f, tickRan: true, continuous: true, settings);
+        Assert.Equal(620f, FakeMain.CurrentPan.X, 3);
+        engine.PostDraw();
+    }
+
     private static (InterpolationEngine Engine, FakePlayer Player, RuntimeSettings Settings) CreateBoundEngine()
     {
         FakeMain.gameMenu = false;
         FakeMain.gamePaused = false;
+        FakeMain.CurrentPan = new FakeVector();
+        FakeMain.cameraLerp = 0f;
         var player = new FakePlayer();
         FakeMain.player = new[] { player };
 
@@ -210,5 +263,7 @@ public class InterpolationEngineTests
         public static bool gameMenu;
         public static bool gamePaused;
         public static FakePlayer[] player = Array.Empty<FakePlayer>();
+        public static FakeVector CurrentPan = new();
+        public static float cameraLerp;
     }
 }

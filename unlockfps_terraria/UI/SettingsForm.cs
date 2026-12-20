@@ -136,7 +136,7 @@ public sealed class SettingsForm : Form
 
         var lblNote = new Label
         {
-            Text = "How it works: Terraria's native 60 Hz accumulator and VSync run untouched while Main.DoDraw interpolates entity positions, rotations, gfxOffY, and weapon swings between ticks (guarded against mid-draw teleports). In Color lighting mode, lighting stages run at a 15 Hz vanilla cadence to cut CPU overhead. Terraria.exe is never modified on disk.",
+            Text = "How it works: Terraria's native 60 Hz accumulator and VSync run untouched while Main.DoDraw interpolates entity positions, rotations, gfxOffY, weapon swings, and the camera pan (scope zoom) between ticks (guarded against mid-draw teleports). In Color lighting mode, lighting stages run at a 15 Hz vanilla cadence to cut CPU overhead. Terraria.exe is never modified on disk.",
             Location = new Point(12, 150),
             Size = new Size(404, 86),
             ForeColor = SystemColors.GrayText

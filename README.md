@@ -17,6 +17,7 @@
   - Leaves Terraria's native `FrameSkipMode.Off` 60 Hz accumulator and VSync untouched so physics, AI, and multiplayer should remain 100% vanilla.
   - Interpolates **`Player`** (`position`, `gfxOffY`, weapon swing `itemLocation` / `itemRotation`), **`NPC`** (`position`, `rotation`, `gfxOffY`), **`Projectile`** (`position`, `rotation`, `gfxOffY`), **`WorldItem`** (`position`), **`Gore`** (`position`, `rotation`), and **`Dust`** (`position`, `rotation`).
   - Samples real tick positions via `Main.GameUpdateCount` with angle wrapping, `300px` teleport guards, and `gfxOffY` stair/slope smoothing.
+  - Interpolates the camera pan (`Main.CurrentPan`), so scope zoom (holding right-click with the Sniper Rifle, Sniper Scope, Recon Scope or Rifle Scope) moves smoothly above 60 FPS.
   - Snaps the player's position and `gfxOffY` on mount, dismount, and mount-switch ticks (when mount state or player height changes) so Terraria's vertical hitbox correction does not smear into a one-tick interpolation blip.
   - Guarded `PostDraw` restore ensures mid-draw teleports (pylons, Potion of Return, respawn button) are never reverted.
 - **15 Hz Lighting Cadence** (*Color* lighting mode): Transpiles the per-frame `Lighting.LightTiles` call in `Main.DoDraw` so lighting updates and cached world-layer redraws run at the vanilla 15 relights/sec rate instead of scaling linearly with FPS.
