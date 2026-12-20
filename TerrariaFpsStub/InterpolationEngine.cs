@@ -27,6 +27,9 @@ namespace TerrariaFpsStub
         private delegate void WriteFullDelegate(object obj, float px, float py, float rot, float offY);
         private delegate void ReadSwingDelegate(object player, out int anim, out float lx, out float ly, out float rot);
         private delegate void WriteSwingDelegate(object player, float lx, float ly, float rot);
+        private delegate void ReadStaticVector2Delegate(out float x, out float y);
+        private delegate void WriteStaticVector2Delegate(float x, float y);
+        private delegate float GetStaticFloatDelegate();
         private delegate void ReadPlayerStateDelegate(object player, out int mountActive, out int mountType, out int height);
 
         private sealed class EntityPool
@@ -512,6 +515,19 @@ namespace TerrariaFpsStub
         private EntityPool _gores;
         private EntityPool _dusts;
 
+        // Camera pan (scope zoom / right-click hold) is stepped once per logic tick in
+        // Main.UpdateCameraPan. Smooth it between ticks so the scope camera moves at render FPS.
+        private ReadStaticVector2Delegate _readCurrentPan;
+        private WriteStaticVector2Delegate _writeCurrentPan;
+        private GetStaticFloatDelegate _getCameraLerp;
+        private float _panPrevX, _panPrevY;
+        private float _panCurX, _panCurY;
+        private float _panOrigX, _panOrigY;
+        private float _panDrawnX, _panDrawnY;
+        private bool _panSeen;
+        private bool _panSaved;
+        private bool _panDisabled;
+
         private bool _didSave;
 
         public bool IsBound { get; private set; }
@@ -539,11 +555,13 @@ namespace TerrariaFpsStub
                 _items = TryCreatePool(mainType, "item", hasRotation: false, hasGfxOffY: false, trackTeleport: false);
                 _gores = TryCreatePool(mainType, "gore", hasRotation: true, hasGfxOffY: false, trackTeleport: false);
                 _dusts = TryCreatePool(mainType, "dust", hasRotation: true, hasGfxOffY: false, trackTeleport: false);
+                BindCameraPan(mainType);
 
                 IsBound = _players != null || _npcs != null || _projectiles != null;
                 StubLogger.Info(
                     $"InterpolationEngine bound: player={_players != null}, swing={_playerSwing != null}, " +
                     $"mountState={_players != null && _players.TracksPlayerState}, " +
+                    $"cameraPan={_writeCurrentPan != null}, " +
                     $"npc={_npcs != null}, proj={_projectiles != null}, item={_items != null}, " +
                     $"gore={_gores != null}, dust={_dusts != null}");
             }
@@ -562,7 +580,10 @@ namespace TerrariaFpsStub
         {
             _didSave = false;
             if (!IsBound || !settings.EnableInterpolation || IsInGameMenu())
+            {
+                _panSeen = false;
                 return;
+            }
 
             if (t < 0f) t = 0f;
             else if (t > 1f) t = 1f;
@@ -577,6 +598,14 @@ namespace TerrariaFpsStub
                 _projectiles?.Apply(t, tickRan, continuous, smooth);
                 _items?.Apply(t, tickRan, continuous, smooth);
                 _dusts?.Apply(t, tickRan, continuous, smooth);
+                if (_writeCurrentPan != null && !_panDisabled)
+                    ApplyCameraPan(t, tickRan, continuous);
+                else
+                    _panSeen = false;
+            }
+            else
+            {
+                _panSeen = false;
             }
 
             if (settings.InterpolateGore)
@@ -601,6 +630,91 @@ namespace TerrariaFpsStub
             _items?.Restore();
             _gores?.Restore();
             _dusts?.Restore();
+            RestoreCameraPan();
+        }
+
+        internal void ApplyCameraPan(float t, bool tickRan, bool continuous)
+        {
+            if (_writeCurrentPan == null || _panDisabled) return;
+            try
+            {
+                _readCurrentPan(out float cx, out float cy);
+                bool cameraTransition = _getCameraLerp != null && _getCameraLerp() > 0f;
+
+                if (!_panSeen)
+                {
+                    _panPrevX = _panCurX = cx;
+                    _panPrevY = _panCurY = cy;
+                    _panSeen = true;
+                }
+                else if (tickRan)
+                {
+                    float jx = cx - _panCurX;
+                    float jy = cy - _panCurY;
+                    bool jumped = jx * jx + jy * jy > TeleportThresholdSq;
+                    if (!continuous || cameraTransition || jumped)
+                    {
+                        _panPrevX = cx;
+                        _panPrevY = cy;
+                    }
+                    else
+                    {
+                        _panPrevX = _panCurX;
+                        _panPrevY = _panCurY;
+                    }
+                    _panCurX = cx;
+                    _panCurY = cy;
+                }
+                else if (cx != _panCurX || cy != _panCurY || cameraTransition)
+                {
+                    // Pan changed outside a tick (or a camera transition started): snap.
+                    _panPrevX = _panCurX = cx;
+                    _panPrevY = _panCurY = cy;
+                }
+
+                float dx = _panCurX - _panPrevX;
+                float dy = _panCurY - _panPrevY;
+                float drawX = _panPrevX + dx * t;
+                float drawY = _panPrevY + dy * t;
+
+                _panOrigX = cx;
+                _panOrigY = cy;
+                _panDrawnX = drawX;
+                _panDrawnY = drawY;
+                _panSaved = true;
+                _writeCurrentPan(drawX, drawY);
+            }
+            catch (Exception ex)
+            {
+                _panDisabled = true;
+                _panSaved = false;
+                StubLogger.Error("Camera pan interpolation disabled after error", ex);
+            }
+        }
+
+        internal void RestoreCameraPan()
+        {
+            if (!_panSaved) return;
+            _panSaved = false;
+            try
+            {
+                _readCurrentPan(out float curX, out float curY);
+                if (curX == _panDrawnX && curY == _panDrawnY)
+                {
+                    _writeCurrentPan(_panOrigX, _panOrigY);
+                }
+                else
+                {
+                    // Game code changed the pan during DoDraw; keep its value and resync.
+                    _panPrevX = _panCurX = curX;
+                    _panPrevY = _panCurY = curY;
+                }
+            }
+            catch (Exception ex)
+            {
+                _panDisabled = true;
+                StubLogger.Error("Camera pan restore disabled after error", ex);
+            }
         }
 
         internal static float WrapAngle(float a)
@@ -682,6 +796,88 @@ namespace TerrariaFpsStub
                 StubLogger.Warn($"Could not bind PlayerSwingTracker: {ex.Message}");
                 return null;
             }
+        }
+
+        private void BindCameraPan(Type mainType)
+        {
+            const BindingFlags StaticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            try
+            {
+                var panField = mainType.GetField("CurrentPan", StaticAny);
+                if (panField == null || !panField.FieldType.IsValueType) return;
+
+                var xField = panField.FieldType.GetField("X", InstanceAny);
+                var yField = panField.FieldType.GetField("Y", InstanceAny);
+                if (xField == null || yField == null || xField.FieldType != typeof(float) || yField.FieldType != typeof(float))
+                    return;
+
+                _readCurrentPan = BuildStaticVector2Reader(panField, xField, yField);
+                _writeCurrentPan = BuildStaticVector2Writer(panField, xField, yField);
+
+                var lerpField = mainType.GetField("cameraLerp", StaticAny);
+                if (lerpField != null && lerpField.FieldType == typeof(float))
+                    _getCameraLerp = BuildStaticFloatGetter(lerpField);
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn($"Could not bind camera pan interpolation: {ex.Message}");
+                _readCurrentPan = null;
+                _writeCurrentPan = null;
+                _getCameraLerp = null;
+            }
+        }
+
+        private static ReadStaticVector2Delegate BuildStaticVector2Reader(FieldInfo field, FieldInfo xField, FieldInfo yField)
+        {
+            var dm = new DynamicMethod(
+                "ReadStaticVec2_" + field.Name,
+                typeof(void),
+                new[] { typeof(float).MakeByRefType(), typeof(float).MakeByRefType() },
+                field.DeclaringType.Module,
+                true);
+            var il = dm.GetILGenerator();
+            var local = il.DeclareLocal(field.FieldType);
+            il.Emit(OpCodes.Ldsfld, field);
+            il.Emit(OpCodes.Stloc, local);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldloca, local);
+            il.Emit(OpCodes.Ldfld, xField);
+            il.Emit(OpCodes.Stind_R4);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldloca, local);
+            il.Emit(OpCodes.Ldfld, yField);
+            il.Emit(OpCodes.Stind_R4);
+            il.Emit(OpCodes.Ret);
+            return (ReadStaticVector2Delegate)dm.CreateDelegate(typeof(ReadStaticVector2Delegate));
+        }
+
+        private static WriteStaticVector2Delegate BuildStaticVector2Writer(FieldInfo field, FieldInfo xField, FieldInfo yField)
+        {
+            var dm = new DynamicMethod(
+                "WriteStaticVec2_" + field.Name,
+                typeof(void),
+                new[] { typeof(float), typeof(float) },
+                field.DeclaringType.Module,
+                true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldsflda, field);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Stfld, xField);
+            il.Emit(OpCodes.Ldsflda, field);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Stfld, yField);
+            il.Emit(OpCodes.Ret);
+            return (WriteStaticVector2Delegate)dm.CreateDelegate(typeof(WriteStaticVector2Delegate));
+        }
+
+        private static GetStaticFloatDelegate BuildStaticFloatGetter(FieldInfo field)
+        {
+            var dm = new DynamicMethod("GetStaticFloat_" + field.Name, typeof(float), Type.EmptyTypes, field.DeclaringType.Module, true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldsfld, field);
+            il.Emit(OpCodes.Ret);
+            return (GetStaticFloatDelegate)dm.CreateDelegate(typeof(GetStaticFloatDelegate));
         }
 
         private static FieldInfo FindFieldInHierarchy(Type type, string fieldName, BindingFlags flags)
