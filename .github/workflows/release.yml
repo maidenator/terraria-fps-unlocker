@@ -50,11 +50,15 @@ jobs:
             throw "Tag '$tag' targets $baseVersion, but Directory.Build.props declares $declaredVersion. Bump Directory.Build.props and push it before tagging."
           }
 
+          $notesPath = ".github/release-notes/$tag.md"
+          $hasNotes = (Test-Path $notesPath).ToString().ToLowerInvariant()
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "semver=$semver" >> $env:GITHUB_OUTPUT
           "assembly_version=$baseVersion.0" >> $env:GITHUB_OUTPUT
           "prerelease=$isPrerelease" >> $env:GITHUB_OUTPUT
-          Write-Host "Building version $semver from Directory.Build.props Version=$declaredVersion (AssemblyVersion=$baseVersion.0, Prerelease=$isPrerelease)"
+          "notes_path=$notesPath" >> $env:GITHUB_OUTPUT
+          "has_notes=$hasNotes" >> $env:GITHUB_OUTPUT
+          Write-Host "Building version $semver from Directory.Build.props Version=$declaredVersion (AssemblyVersion=$baseVersion.0, Prerelease=$isPrerelease, CustomNotes=$hasNotes)"
 
       - name: Run unit tests
         run: dotnet test terraria-fps-unlocker.sln -c Release
@@ -70,7 +74,20 @@ jobs:
           "$hash  unlockfps_terraria.exe" | Set-Content -Path .\out\SHA256SUMS.txt -Encoding ascii
           Get-Content .\out\SHA256SUMS.txt
 
-      - name: Create GitHub Release
+      - name: Create GitHub Release (with custom notes)
+        if: steps.version.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
+          prerelease: ${{ steps.version.outputs.prerelease == 'True' }}
+          body_path: ${{ steps.version.outputs.notes_path }}
+          files: |
+            out/unlockfps_terraria.exe
+            out/SHA256SUMS.txt
+
+      - name: Create GitHub Release (auto-generated notes)
+        if: steps.version.outputs.has_notes != 'true'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
