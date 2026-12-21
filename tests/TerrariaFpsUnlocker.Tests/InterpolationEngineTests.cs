@@ -160,6 +160,168 @@ public class InterpolationEngineTests
         engine.PostDraw();
     }
 
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(0, 1)]
+    [InlineData(1, 0)]
+    [InlineData(1, 1)]
+    [InlineData(1, 2)]
+    [InlineData(2, 1)]
+    [InlineData(2, 0)]
+    [InlineData(10, 9)]
+    public void HeldItem_IdleAndSwingBoundaries_FollowPlayerBetweenTicks(int firstAnimation, int nextAnimation)
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.position = new FakeVector { X = 100, Y = 200 };
+        player.itemLocation = new FakeVector { X = 112, Y = 216 };
+        player.itemRotation = 0.1f;
+        player.itemAnimation = firstAnimation;
+        engine.PreDraw(0, tickRan: true, continuous: false, settings);
+        engine.PostDraw();
+
+        player.position = new FakeVector { X = 110, Y = 220 };
+        player.itemLocation = new FakeVector { X = 122, Y = 236 };
+        player.itemRotation = 0.5f;
+        player.itemAnimation = nextAnimation;
+        engine.PreDraw(0.25f, tickRan: true, continuous: true, settings);
+        Assert.Equal(12, player.itemLocation.X - player.position.X, 3);
+        Assert.Equal(16, player.itemLocation.Y - player.position.Y, 3);
+        Assert.Equal(114.5f, player.itemLocation.X, 3);
+        Assert.Equal(0.2f, player.itemRotation, 3);
+        engine.PostDraw();
+        Assert.Equal(122, player.itemLocation.X, 3);
+        Assert.Equal(236, player.itemLocation.Y, 3);
+        Assert.Equal(0.5f, player.itemRotation, 3);
+
+        engine.PreDraw(0.75f, tickRan: false, continuous: true, settings);
+        Assert.Equal(119.5f, player.itemLocation.X, 3);
+        Assert.Equal(12, player.itemLocation.X - player.position.X, 3);
+        Assert.Equal(0.4f, player.itemRotation, 3);
+        engine.PostDraw();
+    }
+
+    [Fact]
+    public void HeldItem_ItemSwitchAndFacingChange_SnapAndThenResume()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.itemLocation.X = 10;
+        engine.PreDraw(0, true, false, settings); engine.PostDraw();
+        player.HeldItem = new FakeItem { type = 99 };
+        player.itemLocation.X = 30;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(30, player.itemLocation.X, 3); engine.PostDraw();
+        player.itemLocation.X = 40;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(35, player.itemLocation.X, 3); engine.PostDraw();
+        player.direction = -1; player.itemLocation.X = -20;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(-20, player.itemLocation.X, 3); engine.PostDraw();
+    }
+
+    [Fact]
+    public void HeldItem_DrawSideChanges_ArePreservedAndInvalidateHistory()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.itemLocation.X = 10;
+        engine.PreDraw(0, true, false, settings); engine.PostDraw();
+        player.itemLocation.X = 20;
+        engine.PreDraw(0.5f, true, true, settings);
+        player.itemLocation.X = 50; player.itemRotation = 1;
+        engine.PostDraw();
+        Assert.Equal(50, player.itemLocation.X, 3);
+        Assert.Equal(1, player.itemRotation, 3);
+        player.itemLocation.X = 60;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(60, player.itemLocation.X, 3); engine.PostDraw();
+    }
+
+    [Fact]
+    public void HeldItem_EmptySlotAndReplacementPlayer_DoNotReuseOldPose()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.itemLocation.X = 10;
+        engine.PreDraw(0, true, false, settings); engine.PostDraw();
+        player.HeldItem.type = 0; player.itemLocation.X = 20;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(20, player.itemLocation.X, 3); engine.PostDraw();
+        player.HeldItem.type = 8; player.itemLocation.X = 30;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(30, player.itemLocation.X, 3); engine.PostDraw();
+        var replacement = new FakePlayer { itemLocation = new FakeVector { X = 50 } };
+        FakeMain.player[0] = replacement;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(50, replacement.itemLocation.X, 3); engine.PostDraw();
+    }
+
+    [Fact]
+    public void HeldItem_TeleportDiscontinuityAndRotationWrap_RemainSafe()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.itemLocation.X = 10; player.itemRotation = MathF.PI - 0.1f;
+        engine.PreDraw(0, true, false, settings); engine.PostDraw();
+        player.itemLocation.X = 20; player.itemRotation = -MathF.PI + 0.1f;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(MathF.PI, player.itemRotation, 3); engine.PostDraw();
+        player.itemLocation.X = 600;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(600, player.itemLocation.X, 3); engine.PostDraw();
+        player.itemLocation.X = 620;
+        engine.PreDraw(0.5f, true, false, settings);
+        Assert.Equal(620, player.itemLocation.X, 3); engine.PostDraw();
+    }
+
+    [Fact]
+    public void HeldItem_WarmedDrawAndRestore_DoNotAllocate()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        for (int i = 0; i < 128; i++) Draw();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 4096; i++) Draw();
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        void Draw()
+        {
+            player.position.X += 1; player.itemLocation.X += 1;
+            engine.PreDraw(0.5f, true, true, settings); engine.PostDraw();
+        }
+    }
+
+    [Fact]
+    public void HeldItem_BetweenTickSwitchAndDrawSideSwap_DoNotRestoreOldPose()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.itemLocation.X = 10;
+        engine.PreDraw(0, true, false, settings); engine.PostDraw();
+        player.itemLocation.X = 20;
+        engine.PreDraw(0.5f, true, true, settings); engine.PostDraw();
+        player.HeldItem = new FakeItem { type = 99 }; player.itemLocation.X = 50;
+        engine.PreDraw(0.75f, false, true, settings);
+        Assert.Equal(50, player.itemLocation.X, 3); engine.PostDraw();
+        player.itemLocation.X = 60;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(60, player.itemLocation.X, 3); engine.PostDraw();
+        player.itemLocation.X = 70;
+        engine.PreDraw(0.5f, true, true, settings);
+        float drawn = player.itemLocation.X;
+        player.HeldItem = new FakeItem { type = 100 };
+        engine.PostDraw();
+        Assert.Equal(drawn, player.itemLocation.X, 3);
+    }
+
+    [Fact]
+    public void HeldItem_NullItemAndDisabledSmoothing_LeaveNativeState()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.HeldItem = null!; player.itemLocation.X = 10;
+        engine.PreDraw(0, true, false, settings); engine.PostDraw();
+        player.HeldItem = new FakeItem(); player.itemLocation.X = 20;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(20, player.itemLocation.X, 3); engine.PostDraw();
+        settings.InterpolateEntities = false;
+        player.itemLocation.X = 40;
+        engine.PreDraw(0.5f, true, true, settings);
+        Assert.Equal(40, player.itemLocation.X, 3); engine.PostDraw();
+    }
+
     [Fact]
     public void CameraPan_InterpolatesBetweenTicksAndRestores()
     {
@@ -256,7 +418,11 @@ public class InterpolationEngineTests
         public int itemAnimation;
         public FakeVector itemLocation = new();
         public float itemRotation = 0f;
+        public int direction = 1;
+        public FakeItem HeldItem { get; set; } = new();
     }
+
+    private sealed class FakeItem { public int type = 8; }
 
     private static class FakeMain
     {

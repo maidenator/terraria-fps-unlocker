@@ -109,7 +109,7 @@ CI runs build + tests on pushes to `main` and on pull requests (`.github/workflo
 
 ### Versioning and releases
 
-Versions follow [Semantic Versioning](https://semver.org/) and default to `<Version>` in `Directory.Build.props` (currently `1.1.0`). Bump that value before tagging a release; the Release workflow validates that the tag's base version matches it.
+Versions follow [Semantic Versioning](https://semver.org/) and default to `<Version>` in `Directory.Build.props` (currently `1.1.1`). Bump that value before tagging a release; the Release workflow validates that the tag's base version matches it.
 
 1. Merge the release changes to `main`.
 2. Tag `vMAJOR.MINOR.PATCH` (or `vMAJOR.MINOR.PATCH-rc.1` for a prerelease) and push the tag.
