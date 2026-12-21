@@ -25,7 +25,7 @@ namespace TerrariaFpsStub
         private delegate void ReadFullDelegate(
             object obj, out bool active, out float px, out float py, out float vx, out float vy, out float rot, out float offY);
         private delegate void WriteFullDelegate(object obj, float px, float py, float rot, float offY);
-        private delegate void ReadSwingDelegate(object player, out int anim, out float lx, out float ly, out float rot);
+        private delegate void ReadSwingDelegate(object player, out int itemType, out int direction, out float lx, out float ly, out float rot);
         private delegate void WriteSwingDelegate(object player, float lx, float ly, float rot);
         private delegate void ReadStaticVector2Delegate(out float x, out float y);
         private delegate void WriteStaticVector2Delegate(float x, float y);
@@ -356,7 +356,9 @@ namespace TerrariaFpsStub
             private float[] _prevRot = Array.Empty<float>();
             private float[] _curRot = Array.Empty<float>();
             private bool[] _seen = Array.Empty<bool>();
-            private int[] _lastAnim = Array.Empty<int>();
+            private int[] _itemTypes = Array.Empty<int>();
+            private int[] _directions = Array.Empty<int>();
+            private object[] _owners = Array.Empty<object>();
 
             private float[] _origX = Array.Empty<float>();
             private float[] _origY = Array.Empty<float>();
@@ -386,7 +388,8 @@ namespace TerrariaFpsStub
                 _curX = new float[len]; _curY = new float[len];
                 _prevRot = new float[len]; _curRot = new float[len];
                 _seen = new bool[len];
-                _lastAnim = new int[len];
+                _itemTypes = new int[len]; _directions = new int[len];
+                _owners = new object[len];
                 _origX = new float[len]; _origY = new float[len]; _origRot = new float[len];
                 _drawnX = new float[len]; _drawnY = new float[len]; _drawnRot = new float[len];
                 _touched = new bool[len];
@@ -409,33 +412,31 @@ namespace TerrariaFpsStub
                     {
                         _touched[i] = false;
                         object p = fastArr != null ? fastArr[i] : arr.GetValue(i);
-                        if (p == null) { _seen[i] = false; continue; }
+                        if (p == null) { _seen[i] = false; _owners[i] = null; continue; }
+                        if (!ReferenceEquals(p, _owners[i])) _seen[i] = false;
+                        _owners[i] = p;
 
                         _readActive(p, out bool active, out _, out _, out _, out _, out _, out _);
                         if (!active) { _seen[i] = false; continue; }
 
-                        _readSwing(p, out int anim, out float lx, out float ly, out float rot);
+                        _readSwing(p, out int itemType, out int direction, out float lx, out float ly, out float rot);
+                        if (itemType <= 0 || itemType != _itemTypes[i] || direction != _directions[i]) _seen[i] = false;
+                        _itemTypes[i] = itemType;
+                        _directions[i] = direction;
 
                         if (tickRan)
                         {
-                            bool swinging = anim > 1 && _lastAnim[i] > 1;
-                            _lastAnim[i] = anim;
-                            if (swinging)
-                            {
-                                bool stateChanged = _playerPool != null && _playerPool.WasStateChanged(i);
-                                bool carry = continuous && !stateChanged && _seen[i];
-                                _prevX[i] = carry ? _curX[i] : lx;
-                                _prevY[i] = carry ? _curY[i] : ly;
-                                _curX[i] = lx;
-                                _curY[i] = ly;
-                                _prevRot[i] = carry ? _curRot[i] : rot;
-                                _curRot[i] = rot;
-                                _seen[i] = true;
-                            }
-                            else
-                            {
-                                _seen[i] = false;
-                            }
+                            // Hold-style items and the first/last swing ticks use
+                            // the same tick history as the body, even at anim=0/1.
+                            bool stateChanged = _playerPool != null && _playerPool.WasStateChanged(i);
+                            bool carry = continuous && !stateChanged && _seen[i];
+                            _prevX[i] = carry ? _curX[i] : lx;
+                            _prevY[i] = carry ? _curY[i] : ly;
+                            _curX[i] = lx;
+                            _curY[i] = ly;
+                            _prevRot[i] = carry ? _curRot[i] : rot;
+                            _curRot[i] = rot;
+                            _seen[i] = itemType > 0;
                         }
 
                         if (!useMotionSmoothing || !_seen[i]) continue;
@@ -484,7 +485,13 @@ namespace TerrariaFpsStub
                         _touched[i] = false;
                         object p = fastArr != null ? fastArr[i] : arr.GetValue(i);
                         if (p == null) continue;
-                        _readSwing(p, out _, out float lx, out float ly, out float rot);
+                        _readSwing(p, out int itemType, out int direction, out float lx, out float ly, out float rot);
+                        if (!ReferenceEquals(p, _owners[i]) || itemType != _itemTypes[i] || direction != _directions[i])
+                        {
+                            _seen[i] = false;
+                            continue;
+                        }
+                        if (lx != _drawnX[i] || ly != _drawnY[i] || rot != _drawnRot[i]) _seen[i] = false;
 
                         float rx = (lx == _drawnX[i] && ly == _drawnY[i]) ? _origX[i] : lx;
                         float ry = (lx == _drawnX[i] && ly == _drawnY[i]) ? _origY[i] : ly;
@@ -778,16 +785,19 @@ namespace TerrariaFpsStub
                 var elemType = playerPool.ArrayField.FieldType.GetElementType();
                 if (elemType == null) return null;
 
-                var animField = FindFieldInHierarchy(elemType, "itemAnimation", InstanceAny);
+                var heldItemGetter = elemType.GetProperty("HeldItem", InstanceAny)?.GetGetMethod(true);
+                var itemTypeField = heldItemGetter == null ? null : FindFieldInHierarchy(heldItemGetter.ReturnType, "type", InstanceAny);
+                var directionField = FindFieldInHierarchy(elemType, "direction", InstanceAny);
                 var locField = FindFieldInHierarchy(elemType, "itemLocation", InstanceAny);
                 var rotField = FindFieldInHierarchy(elemType, "itemRotation", InstanceAny);
-                if (animField == null || locField == null || rotField == null) return null;
+                if (heldItemGetter == null || itemTypeField?.FieldType != typeof(int) || directionField?.FieldType != typeof(int) || locField == null || rotField == null)
+                    throw new MissingMemberException("Held-item interpolation fields unavailable.");
 
                 var xField = locField.FieldType.GetField("X", InstanceAny);
                 var yField = locField.FieldType.GetField("Y", InstanceAny);
                 if (xField == null || yField == null) return null;
 
-                var readSwing = BuildSwingReader(elemType, animField, locField, xField, yField, rotField);
+                var readSwing = BuildSwingReader(elemType, heldItemGetter, itemTypeField, directionField, locField, xField, yField, rotField);
                 var writeSwing = BuildSwingWriter(elemType, locField, xField, yField, rotField);
                 return new PlayerSwingTracker(playerPool, playerPool.ArrayField, playerPool.GetArray, playerPool.Read, readSwing, writeSwing);
             }
@@ -1231,7 +1241,8 @@ namespace TerrariaFpsStub
         }
 
         private static ReadSwingDelegate BuildSwingReader(
-            Type elemType, FieldInfo animField, FieldInfo locField, FieldInfo xField, FieldInfo yField, FieldInfo rotField)
+            Type elemType, MethodInfo heldItemGetter, FieldInfo itemTypeField, FieldInfo directionField,
+            FieldInfo locField, FieldInfo xField, FieldInfo yField, FieldInfo rotField)
         {
             var dm = new DynamicMethod(
                 "ReadSwing_" + elemType.Name,
@@ -1239,6 +1250,7 @@ namespace TerrariaFpsStub
                 new[]
                 {
                     typeof(object),
+                    typeof(int).MakeByRefType(),
                     typeof(int).MakeByRefType(),
                     typeof(float).MakeByRefType(),
                     typeof(float).MakeByRefType(),
@@ -1253,24 +1265,41 @@ namespace TerrariaFpsStub
             il.Emit(OpCodes.Castclass, elemType);
             il.Emit(OpCodes.Stloc, typed);
 
-            il.Emit(OpCodes.Ldarg_1);
+            var heldItem = il.DeclareLocal(heldItemGetter.ReturnType);
             il.Emit(OpCodes.Ldloc, typed);
-            il.Emit(OpCodes.Ldfld, animField);
+            il.Emit(OpCodes.Call, heldItemGetter);
+            il.Emit(OpCodes.Stloc, heldItem);
+            var empty = il.DefineLabel();
+            var storeType = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldloc, heldItem);
+            il.Emit(OpCodes.Brfalse, empty);
+            il.Emit(OpCodes.Ldloc, heldItem);
+            il.Emit(OpCodes.Ldfld, itemTypeField);
+            il.Emit(OpCodes.Br, storeType);
+            il.MarkLabel(empty);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.MarkLabel(storeType);
             il.Emit(OpCodes.Stind_I4);
 
             il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldloc, typed);
+            il.Emit(OpCodes.Ldfld, directionField);
+            il.Emit(OpCodes.Stind_I4);
+
+            il.Emit(OpCodes.Ldarg_3);
             il.Emit(OpCodes.Ldloc, typed);
             il.Emit(OpCodes.Ldflda, locField);
             il.Emit(OpCodes.Ldfld, xField);
             il.Emit(OpCodes.Stind_R4);
 
-            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Ldarg_S, (byte)4);
             il.Emit(OpCodes.Ldloc, typed);
             il.Emit(OpCodes.Ldflda, locField);
             il.Emit(OpCodes.Ldfld, yField);
             il.Emit(OpCodes.Stind_R4);
 
-            il.Emit(OpCodes.Ldarg_S, (byte)4);
+            il.Emit(OpCodes.Ldarg_S, (byte)5);
             il.Emit(OpCodes.Ldloc, typed);
             il.Emit(OpCodes.Ldfld, rotField);
             il.Emit(OpCodes.Stind_R4);
