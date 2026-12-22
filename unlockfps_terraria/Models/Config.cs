@@ -36,6 +36,7 @@ public sealed class Config
     public bool EnableRtStagger { get; set; } = true;
     public int RtSliceCount { get; set; } = 0;
     public bool EnableGpuLighting { get; set; } = false;
+    public bool EnableDxvk { get; set; } = false;
 
     public string AdditionalCommandLine { get; set; } = string.Empty;
 

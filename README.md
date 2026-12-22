@@ -66,7 +66,17 @@ The unversioned `unlockfps_terraria.exe` release asset is an identical copy for 
 
 > **Tip:** Set Terraria's in-game **Lighting** option to **Color** to benefit from the 15 Hz lighting cadence for maximum FPS above 60, and keep **Frame Skip** set to **Off**. **Uncapped** removes the launcher limit, but native VSync can still limit rendering to the monitor refresh rate.
 
-**Experimental only:** To render above the refresh rate, uncheck **Settings → Terraria Engine → VSync**, save, and restart Terraria. Select **Uncapped** for no software limit, or choose a fixed FPS target. VSync is on by default. Disabling it may cause tearing and higher GPU usage. Driver overrides and background power saving can still limit FPS. To verify in a world, check `Diag:` lines in `stub.log` for `fps` and `tps` (about 60 during normal gameplay).
+**Experimental only:** To render above the refresh rate, uncheck **Settings → Experimental → VSync**, save, and restart Terraria. Select **Uncapped** for no software limit, or choose a fixed FPS target. VSync is on by default. Disabling it may cause tearing and higher GPU usage. Driver overrides and background power saving can still limit FPS. To verify in a world, check `Diag:` lines in `stub.log` for `fps` and `tps` (about 60 during normal gameplay).
+
+### Optional DXVK (Direct3D 9 → Vulkan)
+
+DXVK is off by default. It requires a compatible Vulkan driver with 32-bit support. Performance varies by GPU and driver.
+
+1. Download a release archive from [DXVK's official releases](https://github.com/doitsujin/dxvk/releases). The launcher does not download or authenticate DLLs. Use only a trusted source: this file runs native code.
+2. Create `%LocalAppData%\TerrariaFpsUnlocker\dxvk\` and copy **only** `x32/d3d9.dll` there, even on 64-bit Windows. Do not put it in the Terraria folder.
+3. Enable **DXVK** in Settings, save, and restart Terraria through the launcher. Check the DXVK log in the same `dxvk` folder for the Vulkan device in use.
+
+If the game fails to start or renders incorrectly, uncheck DXVK and relaunch. The normal runtime is separate and does not need the DLL. Missing or incompatible DLLs can block an opted-in launch.
 
 ---
 
@@ -121,7 +131,7 @@ CI tests stable and experimental builds on pushes to `main` and `dev` and on pul
 
 Use **Options → Settings → Updates** to select a channel. Saving a change checks the new feed but does not install anything without confirmation.
 
-- **Stable** checks the latest stable GitHub release. The runtime excludes the scratch-reuse and nine-slice renderer patches. The frame profiler remains available under **Terraria Engine**.
+- **Stable** checks the latest stable GitHub release. The runtime excludes the scratch-reuse and nine-slice renderer patches. The frame profiler remains available under **Performance**.
 - **Experimental + stable** checks stable releases and numbered experimental prereleases. A final release supersedes experiments with the same base version. Only experimental binaries show **Settings → Experimental**, with both rendering options off by default. Reset them there and click **Save** to disable both.
 - **Return to Stable**: select Stable and save, or use **Check for Updates** if already on that channel. An experimental build can offer an older stable version only during a manual check. Confirm **Return to Stable** to install it. Startup checks never downgrade.
 

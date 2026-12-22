@@ -605,7 +605,7 @@ internal sealed class MainForm : Form
         {
             MessageBox.Show(
                 this,
-                "No profiler CSV found yet. Enable 'Frame Profiler' in Settings → Terraria Engine while Terraria is running to generate profiler.csv.",
+                "No profiler CSV found yet. Enable 'Frame Profiler' in Settings → Performance before launching Terraria to generate profiler.csv.",
                 "Terraria FPS Unlocker",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
