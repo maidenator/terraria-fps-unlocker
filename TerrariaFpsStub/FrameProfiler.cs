@@ -8,6 +8,19 @@ using System.Text;
 
 namespace TerrariaFpsStub
 {
+    [Flags]
+    internal enum ProfileExclusion
+    {
+        None = 0, Unfocused = 1, Menu = 2, Splash = 4,
+        Transition = 8, Warmup = 16, DrawException = 32, ContextUnavailable = 64
+    }
+
+    [Flags]
+    internal enum TileRedrawReason
+    {
+        Unknown = 1, Scheduled = 2, Forced = 4, Offscreen = 8
+    }
+
     internal enum ProfilePass
     {
         // Logic tick (outside DoDraw)
@@ -29,14 +42,41 @@ namespace TerrariaFpsStub
         Ui = 13,
         Filters = 14,
         Interp = 15,
+        CachedEntities = 16,
+        Particles = 17,
+        WorldFx = 18,
+        Capture = 19,
+        Map = 20,
 
         // Sub-passes executing inside RenderToTargets (excluded from Other subtraction)
-        RtTiles = 16,
-        RtWalls = 17,
-        RtWater = 18,
-        RtBackground = 19,
+        RtTiles = 21,
+        RtWalls = 22,
+        RtWater = 23,
+        RtBackground = 24,
+        RtSolidTiles = 25,
+        RtNonSolidTiles = 26,
+        TileDrawCore = 27,
+        TileFlush = 28,
+        WallDrawCore = 29,
+        WallFlush = 30,
+        RtBlacks = 31,
+        TilePrepare = 32,
+        SolidBaseLight = 33,
+        SolidDrawData = 34,
+        SolidTexture = 35,
+        SolidNeighborLight = 36,
+        SolidSlicedGeometry = 37,
+        SolidBasicGeometry = 38,
+        SolidProbe = 39,
+        SolidSingleTile = 40,
+        SolidScratch = 41,
+        SolidLayer = 42,
+        SolidSpecialCache = 43,
+        SolidEffects = 44,
+        SolidSpecialDraw = 45,
+        SolidExtraQueue = 46,
 
-        Count = 20
+        Count = 47
     }
 
     internal sealed class FrameProfilerReport
@@ -44,7 +84,11 @@ namespace TerrariaFpsStub
         public string SummaryLine;
         public string PassesLine;
         public string RenderTargetsLine;
+        public string RenderDetailsLine;
         public string CsvRow;
+        public string SlowFramesLines;
+        public string SlowCsvRows;
+        public ProfileExclusion Exclusion;
 
         public int FrameCount;
         public double DrawAvgMs;
@@ -66,12 +110,17 @@ namespace TerrariaFpsStub
     /// </summary>
     internal sealed class FrameProfiler
     {
+        public const int CsvSchemaVersion = 2;
+        public static readonly string RuntimeBuildId = typeof(FrameProfiler).Assembly.ManifestModule.ModuleVersionId.ToString("N");
         private const int PassCount = (int)ProfilePass.Count;
         private const int FirstTopLevelDrawPass = (int)ProfilePass.Lighting;
-        private const int LastTopLevelDrawPass = (int)ProfilePass.Interp;
+        private const int LastTopLevelDrawPass = (int)ProfilePass.Map;
         private const int FirstRtSubPass = (int)ProfilePass.RtTiles;
         private const int LastRtSubPass = (int)ProfilePass.RtBackground;
+        private const int FirstDetailPass = (int)ProfilePass.RtSolidTiles;
         private const int FrameRingCapacity = 512;
+        private const int SlowFrameCapacity = 8;
+        internal const double SlowFrameThresholdMs = 8.0;
 
         private static readonly string[] PassNames =
         {
@@ -91,25 +140,70 @@ namespace TerrariaFpsStub
             "UI",
             "Filters",
             "Interp",
+            "CachedEntities", "Particles", "WorldFx", "Capture", "Map",
             "rtTiles",
             "rtWalls",
             "rtWater",
-            "rtBG"
+            "rtBG",
+            "rtSolid", "rtNonSolid", "tileCore", "tileFlush",
+            "wallCore", "wallFlush", "rtBlacks", "tilePrepare",
+            "sampleBaseLight", "sampleDrawData", "sampleTexture", "sampleNeighborLight",
+            "sampleSlicedGeometry", "sampleBasicGeometry", "sampleProbe",
+            "sampleSingleTile", "sampleScratch", "sampleLayer", "sampleSpecialCache",
+            "sampleEffects", "sampleSpecialDraw", "sampleExtraQueue"
         };
 
-        public const string CsvHeader =
+        private const string BaseCsvHeader =
             "timestamp,fps,tps,menu,lighting,frames," +
             "drw_avg_ms,drw_p95_ms,drw_p99_ms,drw_max_ms," +
             "upd_n,upd_avg_ms,upd_max_ms," +
             "gc0,gc1,gc2,mem_mb,mem_delta_mb," +
-            "light_ms,rt_ms,tiles_ms,walls_ms,water_ms,bg_ms,players_ms,npcs_ms,projs_ms,items_ms,dust_ms,gore_ms,ui_ms,filters_ms,interp_ms,other_ms," +
-            "rt_calls,rt_tiles_ms,rt_walls_ms,rt_water_ms,rt_bg_ms";
+            "light_ms,rt_ms,tiles_ms,walls_ms,water_ms,bg_ms,players_ms,npcs_ms,projs_ms,items_ms,dust_ms,gore_ms,ui_ms,filters_ms,interp_ms,cached_entities_ms,particles_ms,world_fx_ms,capture_ms,map_ms,other_ms," +
+            "rt_calls,rt_tiles_ms,rt_walls_ms,rt_water_ms,rt_bg_ms," +
+            "focused,capture,percentile_samples,tile_scheduled,tile_forced,tile_offscreen,tile_unknown";
+        public static readonly string CsvHeader = BuildCsvHeader();
+
+        private static string BuildCsvHeader()
+        {
+            var header = new StringBuilder(BaseCsvHeader);
+            for (int pass = FirstDetailPass; pass < PassCount; pass++)
+                header.Append(',').Append(PassNames[pass]).Append("_avg_ms,")
+                    .Append(PassNames[pass]).Append("_n");
+            return header.Append(",tile_scratch,solid_tiles_visited,solid_tiles_sampled,solid_sample_9slice_calls,solid_sample_4slice_calls,nine_slice_batch,profiler_schema,runtime_build").ToString();
+        }
 
         private readonly long[] _totalTicks = new long[PassCount];
         private readonly long[] _maxCallTicks = new long[PassCount];
         private readonly long[] _startTicks = new long[PassCount];
         private readonly int[] _callCounts = new int[PassCount];
         private readonly int[] _depths = new int[PassCount];
+        private readonly long[] _framePassTicks = new long[PassCount];
+        private readonly long[,] _slowPassTicks = new long[SlowFrameCapacity, PassCount];
+        private readonly double[] _slowDrawMs = new double[SlowFrameCapacity];
+        private readonly long[] _slowFrameNumber = new long[SlowFrameCapacity];
+        private readonly long[] _slowFrameTimestamp = new long[SlowFrameCapacity];
+        private readonly long[] _slowCoveredTicks = new long[SlowFrameCapacity];
+        private readonly long[] _slowSolidVisited = new long[SlowFrameCapacity];
+        private readonly long[] _slowSolidSampled = new long[SlowFrameCapacity];
+        private readonly TileRedrawReason[] _slowTileReasons = new TileRedrawReason[SlowFrameCapacity];
+        private readonly int[] _tileReasonCounts = new int[4];
+        private bool _frameOpen;
+        private long _frameNumber;
+        private long _frameTimestamp;
+        private int _slowFrameCount;
+        private TileRedrawReason _frameTileReasons;
+        private ProfileExclusion _exclusion;
+        private bool _contextInitialized;
+        private bool _focused, _menu, _splash;
+        private bool _tileScratch;
+        private bool _nineSliceBatch;
+        private long _solidTilesVisited, _solidTilesSampled;
+        private long _solidNineSliceSamples, _solidFourSliceSamples;
+        private long _frameSolidVisited, _frameSolidSampled;
+        private int _lightingMode;
+        private long _warmupUntil;
+        private int _drawPassDepth;
+        private long _drawPassStart, _coveredTicks, _frameCoveredTicks;
 
         // Pre-allocated frame-time ring buffer & sort scratch (zero per-frame GC pressure)
         private readonly double[] _frameDrawMsRing = new double[FrameRingCapacity];
@@ -132,11 +226,82 @@ namespace TerrariaFpsStub
         public volatile bool Enabled;
 
         public static string DefaultCsvPath => Path.Combine(StubLogger.LogDirectory, "profiler.csv");
+        public static string SlowCsvPath => Path.Combine(StubLogger.LogDirectory, "profiler-slow.csv");
+        public static readonly string SlowCsvHeader = "report_timestamp,frame,frame_start_ticks,stopwatch_hz,draw_ms,tile_reason_flags," +
+            string.Join("_ms,", PassNames, FirstTopLevelDrawPass, PassCount - FirstTopLevelDrawPass) + "_ms,other_ms,solid_tiles_visited,solid_tiles_sampled,profiler_schema,runtime_build";
+
+        // Called from Update as well as Draw: focus changes must invalidate the whole
+        // window even when the framework stops drawing while minimized.
+        public void ObserveContext(bool focused, bool menu, bool splash, int lightingMode, long timestamp, bool tileScratch = false, bool nineSliceBatch = false)
+        {
+            if (!Enabled) return;
+            if (!_contextInitialized || focused != _focused || menu != _menu ||
+                splash != _splash || lightingMode != _lightingMode || tileScratch != _tileScratch || nineSliceBatch != _nineSliceBatch)
+            {
+                _exclusion |= ProfileExclusion.Transition;
+                _warmupUntil = timestamp + 2 * Stopwatch.Frequency;
+            }
+            _contextInitialized = true;
+            _focused = focused;
+            _menu = menu;
+            _splash = splash;
+            _lightingMode = lightingMode;
+            _tileScratch = tileScratch;
+            _nineSliceBatch = nineSliceBatch;
+            if (!focused) _exclusion |= ProfileExclusion.Unfocused;
+            if (menu) _exclusion |= ProfileExclusion.Menu;
+            if (splash) _exclusion |= ProfileExclusion.Splash;
+            if (timestamp < _warmupUntil) _exclusion |= ProfileExclusion.Warmup;
+        }
+
+        public void BeginFrame(long timestamp)
+        {
+            if (!Enabled) return;
+            Array.Clear(_framePassTicks, 0, PassCount);
+            _frameTileReasons = 0;
+            _frameSolidVisited = _frameSolidSampled = 0;
+            _frameCoveredTicks = 0;
+            _frameTimestamp = timestamp;
+            _frameNumber++;
+            _frameOpen = true;
+        }
+
+        public void RejectDraw() => _exclusion |= ProfileExclusion.DrawException;
+        public void RejectContext() => _exclusion |= ProfileExclusion.ContextUnavailable;
+
+        public void RecordTileRedraw(TileRedrawReason reason)
+        {
+            if (!Enabled || !_frameOpen) return;
+            _frameTileReasons |= reason;
+            for (int i = 0; i < 4; i++)
+                if (((int)reason & (1 << i)) != 0) _tileReasonCounts[i]++;
+        }
 
         public static string GetPassName(ProfilePass pass)
         {
             int idx = (int)pass;
             return (idx >= 0 && idx < PassNames.Length) ? PassNames[idx] : pass.ToString();
+        }
+
+        public bool IsPassActive(ProfilePass pass) => Enabled && _depths[(int)pass] > 0;
+        public bool IsFrameOpen => _frameOpen;
+        public bool IsColorCapture => _contextInitialized && _lightingMode == 3;
+
+        public void RecordSolidTileVisit(bool sampled)
+        {
+            if (!Enabled) return;
+            _solidTilesVisited++;
+            if (sampled) _solidTilesSampled++;
+            if (_frameOpen)
+            {
+                _frameSolidVisited++;
+                if (sampled) _frameSolidSampled++;
+            }
+        }
+        public void RecordSolidSlice(bool nine)
+        {
+            if (nine) _solidNineSliceSamples++;
+            else _solidFourSliceSamples++;
         }
 
         public void Begin(ProfilePass pass)
@@ -160,6 +325,8 @@ namespace TerrariaFpsStub
             if (depth == 0)
             {
                 _startTicks[idx] = timestamp;
+                if (idx >= FirstTopLevelDrawPass && idx <= LastTopLevelDrawPass && _drawPassDepth++ == 0)
+                    _drawPassStart = timestamp;
             }
             _depths[idx] = depth + 1;
         }
@@ -180,6 +347,13 @@ namespace TerrariaFpsStub
             if (elapsed < 0) elapsed = 0;
 
             _totalTicks[idx] += elapsed;
+            if (_frameOpen) _framePassTicks[idx] += elapsed;
+            if (idx >= FirstTopLevelDrawPass && idx <= LastTopLevelDrawPass && --_drawPassDepth == 0)
+            {
+                long covered = Math.Max(0, timestamp - _drawPassStart);
+                _coveredTicks += covered;
+                if (_frameOpen) _frameCoveredTicks += covered;
+            }
             if (elapsed > _maxCallTicks[idx]) _maxCallTicks[idx] = elapsed;
             _callCounts[idx]++;
         }
@@ -202,6 +376,31 @@ namespace TerrariaFpsStub
             _frameDrawMsRing[_frameRingHead] = ms;
             _frameRingHead = (_frameRingHead + 1) % FrameRingCapacity;
             if (_frameRingCount < FrameRingCapacity) _frameRingCount++;
+            if (_frameOpen && ms >= SlowFrameThresholdMs)
+            {
+                int slot = _slowFrameCount;
+                if (slot == SlowFrameCapacity)
+                {
+                    slot = 0;
+                    for (int i = 1; i < SlowFrameCapacity; i++)
+                        if (_slowDrawMs[i] < _slowDrawMs[slot]) slot = i;
+                    if (ms <= _slowDrawMs[slot]) slot = -1;
+                }
+                else _slowFrameCount++;
+                if (slot >= 0)
+                {
+                    _slowDrawMs[slot] = ms;
+                    _slowFrameNumber[slot] = _frameNumber;
+                    _slowFrameTimestamp[slot] = _frameTimestamp;
+                    _slowCoveredTicks[slot] = _frameCoveredTicks;
+                    _slowSolidVisited[slot] = _frameSolidVisited;
+                    _slowSolidSampled[slot] = _frameSolidSampled;
+                    _slowTileReasons[slot] = _frameTileReasons;
+                    for (int i = 0; i < PassCount; i++)
+                        _slowPassTicks[slot, i] = _framePassTicks[i];
+                }
+            }
+            _frameOpen = false;
         }
 
         public void Reset()
@@ -211,6 +410,15 @@ namespace TerrariaFpsStub
             Array.Clear(_startTicks, 0, PassCount);
             Array.Clear(_callCounts, 0, PassCount);
             Array.Clear(_depths, 0, PassCount);
+            _solidTilesVisited = _solidTilesSampled = 0;
+            _solidNineSliceSamples = _solidFourSliceSamples = 0;
+            _frameOpen = false;
+            _slowFrameCount = 0;
+            _exclusion = ProfileExclusion.None;
+            _contextInitialized = false;
+            _drawPassDepth = 0;
+            _coveredTicks = 0;
+            Array.Clear(_tileReasonCounts, 0, _tileReasonCounts.Length);
 
             _frameRingCount = 0;
             _frameRingHead = 0;
@@ -281,16 +489,15 @@ namespace TerrariaFpsStub
             }
             CaptureGcBaseline(gc0, gc1, gc2, managedBytes);
 
-            // Sum top-level DoDraw passes to calculate Other residual (excluding Rt* sub-passes and DoUpdateInWorld)
-            double topLevelSumMsPerFrame = 0.0;
+            // Passes are inclusive and may overlap (e.g. DrawWaters inside RT).
+            // Subtract their union, rather than their sum, to avoid hiding untracked work.
             int topCount = LastTopLevelDrawPass - FirstTopLevelDrawPass + 1;
             for (int i = 0; i < topCount; i++)
             {
                 int passIdx = FirstTopLevelDrawPass + i;
                 _topLevelOrderScratch[i] = passIdx;
-                topLevelSumMsPerFrame += _totalTicks[passIdx] * ticksToMs * invFrames;
             }
-            double otherMsPerFrame = Math.Max(0.0, drawAvgMs - topLevelSumMsPerFrame);
+            double otherMsPerFrame = Math.Max(0.0, drawAvgMs - _coveredTicks * ticksToMs * invFrames);
 
             // Insertion sort top-level passes descending by total ticks so hottest pass is always first
             for (int i = 1; i < topCount; i++)
@@ -348,6 +555,18 @@ namespace TerrariaFpsStub
             }
             string rtLine = anyRt ? _sb.ToString() : "Prof.RT(ms/call|max/n): none";
 
+            _sb.Clear();
+            _sb.Append("Prof.RTDetails(ms/call|max/n; inclusive):");
+            for (int pass = FirstDetailPass; pass < PassCount; pass++)
+            {
+                int calls = _callCounts[pass];
+                if (calls == 0) continue;
+                _sb.AppendFormat(CultureInfo.InvariantCulture, pass >= (int)ProfilePass.SolidBaseLight
+                    ? " {0}={1:F6}({2:F6}/{3})" : " {0}={1:F3}({2:F3}/{3})",
+                    PassNames[pass], _totalTicks[pass] * ticksToMs / calls, _maxCallTicks[pass] * ticksToMs, calls);
+            }
+            string detailsLine = _sb.ToString();
+
             string safeLight = string.IsNullOrWhiteSpace(lightingMode)
                 ? "unknown"
                 : lightingMode.Replace(',', ';').Replace('\r', ' ').Replace('\n', ' ');
@@ -376,14 +595,65 @@ namespace TerrariaFpsStub
                 double avgPerCall = calls > 0 ? (_totalTicks[passIdx] * ticksToMs / calls) : 0.0;
                 _sb.AppendFormat(CultureInfo.InvariantCulture, ",{0:F3}", avgPerCall);
             }
+            string capture = _exclusion == ProfileExclusion.None ? "gameplay" : "discarded";
+            _sb.AppendFormat(CultureInfo.InvariantCulture, ",{0},{1},{2},{3},{4},{5},{6}",
+                _focused ? 1 : 0, capture, _frameRingCount,
+                _tileReasonCounts[1], _tileReasonCounts[2], _tileReasonCounts[3], _tileReasonCounts[0]);
+            for (int pass = FirstDetailPass; pass < PassCount; pass++)
+            {
+                int calls = _callCounts[pass];
+                _sb.AppendFormat(CultureInfo.InvariantCulture, ",{0:F6},{1}",
+                    calls > 0 ? _totalTicks[pass] * ticksToMs / calls : 0, calls);
+            }
+            _sb.Append(_tileScratch ? ",1" : ",0");
+            _sb.AppendFormat(CultureInfo.InvariantCulture, ",{0},{1}", _solidTilesVisited, _solidTilesSampled);
+            _sb.AppendFormat(CultureInfo.InvariantCulture, ",{0},{1}", _solidNineSliceSamples, _solidFourSliceSamples);
+            _sb.Append(_nineSliceBatch ? ",1" : ",0");
+            _sb.Append(',').Append(CsvSchemaVersion).Append(',').Append(RuntimeBuildId);
             string csvRow = _sb.ToString();
+
+            _sb.Clear();
+            for (int frame = 0; frame < _slowFrameCount; frame++)
+            {
+                if (frame > 0) _sb.AppendLine();
+                _sb.AppendFormat(CultureInfo.InvariantCulture,
+                    "Prof.Slow: frame={0} startTicks={1} draw={2:F3}ms tileReasons={3} inclusivePasses(ms):",
+                    _slowFrameNumber[frame], _slowFrameTimestamp[frame], _slowDrawMs[frame], _slowTileReasons[frame]);
+                for (int pass = FirstTopLevelDrawPass; pass < PassCount; pass++)
+                    if (_slowPassTicks[frame, pass] > 0)
+                        _sb.AppendFormat(CultureInfo.InvariantCulture, " {0}={1:F6}",
+                            PassNames[pass], _slowPassTicks[frame, pass] * ticksToMs);
+                _sb.AppendFormat(CultureInfo.InvariantCulture, " Other={0:F3}",
+                    Math.Max(0, _slowDrawMs[frame] - _slowCoveredTicks[frame] * ticksToMs));
+                _sb.AppendFormat(CultureInfo.InvariantCulture, " sampleTiles={0}/{1}", _slowSolidSampled[frame], _slowSolidVisited[frame]);
+            }
+            string slowFramesLines = _sb.ToString();
+            _sb.Clear();
+            for (int frame = 0; frame < _slowFrameCount; frame++)
+            {
+                if (frame > 0) _sb.AppendLine();
+                _sb.AppendFormat(CultureInfo.InvariantCulture, "{0:yyyy-MM-dd HH:mm:ss.fff},{1},{2},{3},{4:F3},{5}",
+                    timestamp, _slowFrameNumber[frame], _slowFrameTimestamp[frame], ticksPerSecond,
+                    _slowDrawMs[frame], (int)_slowTileReasons[frame]);
+                for (int pass = FirstTopLevelDrawPass; pass < PassCount; pass++)
+                    _sb.AppendFormat(CultureInfo.InvariantCulture, ",{0:F6}", _slowPassTicks[frame, pass] * ticksToMs);
+                _sb.AppendFormat(CultureInfo.InvariantCulture, ",{0:F3}",
+                    Math.Max(0, _slowDrawMs[frame] - _slowCoveredTicks[frame] * ticksToMs));
+                _sb.AppendFormat(CultureInfo.InvariantCulture, ",{0},{1}", _slowSolidVisited[frame], _slowSolidSampled[frame]);
+                _sb.Append(',').Append(CsvSchemaVersion).Append(',').Append(RuntimeBuildId);
+            }
+            string slowCsvRows = _sb.ToString();
 
             var report = new FrameProfilerReport
             {
                 SummaryLine = summaryLine,
                 PassesLine = passesLine,
                 RenderTargetsLine = rtLine,
+                RenderDetailsLine = detailsLine,
                 CsvRow = csvRow,
+                SlowFramesLines = slowFramesLines,
+                SlowCsvRows = slowCsvRows,
+                Exclusion = _exclusion,
                 FrameCount = frames,
                 DrawAvgMs = drawAvgMs,
                 DrawP95Ms = drawP95Ms,
@@ -407,6 +677,12 @@ namespace TerrariaFpsStub
             _windowFrameCount = 0;
             _windowDrawTicks = 0;
             _windowDrawMaxMs = 0.0;
+            _coveredTicks = 0;
+            _slowFrameCount = 0;
+            _exclusion = ProfileExclusion.None;
+            _solidTilesVisited = _solidTilesSampled = 0;
+            _solidNineSliceSamples = _solidFourSliceSamples = 0;
+            Array.Clear(_tileReasonCounts, 0, _tileReasonCounts.Length);
 
             return report;
         }
@@ -451,17 +727,19 @@ namespace TerrariaFpsStub
         private readonly string _path;
         private readonly object _sync = new object();
         private bool _headerWritten;
+        private readonly string _header;
 
-        public ProfilerCsvWriter(string path)
+        public ProfilerCsvWriter(string path, string header = null)
         {
             _path = path;
+            _header = header ?? FrameProfiler.CsvHeader;
         }
 
         public string FilePath => _path;
 
         public void WriteRow(string csvRow)
         {
-            if (string.IsNullOrEmpty(_path) || string.IsNullOrEmpty(csvRow)) return;
+            if (string.IsNullOrEmpty(_path) || csvRow == null) return;
 
             lock (_sync)
             {
@@ -477,11 +755,13 @@ namespace TerrariaFpsStub
                     {
                         File.WriteAllText(
                             _path,
-                            FrameProfiler.CsvHeader + Environment.NewLine + csvRow + Environment.NewLine,
+                            _header + Environment.NewLine + (csvRow.Length > 0 ? csvRow + Environment.NewLine : string.Empty),
                             new UTF8Encoding(false));
                         _headerWritten = true;
                         return;
                     }
+
+                    if (csvRow.Length == 0) return;
 
                     using (var stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
                     using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))

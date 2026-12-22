@@ -1,7 +1,10 @@
 using System.Text.Json;
 using unlockfps_terraria.Models;
+using unlockfps_terraria.Utility;
 
 namespace unlockfps_terraria.Services;
+
+internal enum UpdateChannel { Stable, Experimental }
 
 public sealed class ConfigService : IDisposable
 {
@@ -16,6 +19,9 @@ public sealed class ConfigService : IDisposable
 
     private readonly string _configPath;
     private readonly string _legacyConfigPath;
+    private readonly string _channelPath;
+    private readonly bool _experimental;
+    internal UpdateChannel Channel { get; private set; }
     private readonly object _sync = new();
     private readonly System.Threading.Timer _saveTimer;
 
@@ -29,7 +35,7 @@ public sealed class ConfigService : IDisposable
     public event Action<Config>? ConfigChanged;
     public event Action<string>? SaveFailed;
 
-    public ConfigService() : this(null)
+    public ConfigService() : this(null, AppVersion.Experimental)
     {
     }
 
@@ -38,15 +44,36 @@ public sealed class ConfigService : IDisposable
     /// When null, settings live in %LocalAppData%\TerrariaFpsUnlocker and are migrated from
     /// the legacy location next to the executable on first run.
     /// </summary>
-    internal ConfigService(string? baseDirectory)
+    internal ConfigService(string? baseDirectory, bool experimental = false)
     {
         string configDir = baseDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaFpsUnlocker");
-        _configPath = Path.Combine(configDir, ConfigFileName);
-        _legacyConfigPath = Path.Combine(AppContext.BaseDirectory, ConfigFileName);
+        _experimental = experimental;
+        _configPath = Path.Combine(configDir, experimental ? "fps_config.experimental.json" : ConfigFileName);
+        _legacyConfigPath = Path.Combine(experimental ? configDir : AppContext.BaseDirectory, ConfigFileName);
+        _channelPath = Path.Combine(configDir, "update-channel.txt");
         _saveTimer = new System.Threading.Timer(_ => Flush(), null, Timeout.Infinite, Timeout.Infinite);
 
         Load();
+        try
+        {
+            if (File.Exists(_channelPath))
+                Channel = File.ReadAllText(_channelPath).Trim() == "Experimental" ? UpdateChannel.Experimental : UpdateChannel.Stable;
+            else if (experimental)
+                SetChannel(UpdateChannel.Experimental);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LastSaveError = ex.Message;
+        }
+    }
+
+    internal void SetChannel(UpdateChannel channel)
+    {
+        string temp = _channelPath + ".tmp";
+        File.WriteAllText(temp, channel.ToString());
+        File.Move(temp, _channelPath, overwrite: true);
+        Channel = channel;
     }
 
     public void Load()
@@ -69,9 +96,10 @@ public sealed class ConfigService : IDisposable
                     {
                         loaded.Sanitize();
                         Config = loaded;
-                        if (!ReferenceEquals(pathToLoad, _configPath))
+                        if (pathToLoad != _configPath)
                         {
-                            // Migrate legacy config from the executable folder to %LocalAppData%.
+                            // Seed a new experimental profile once, without carrying over old trial flags.
+                            if (_experimental) Config.EnableTileScratch = Config.EnableNineSliceBatch = false;
                             _savePending = true;
                             SavePendingInternal();
                         }

@@ -30,7 +30,10 @@ namespace TerrariaFpsStub
         private static FramePacer _pacer;
         private static FrameProfiler _profiler;
         private static ProfilerCsvWriter _profilerCsv;
+        private static ProfilerCsvWriter _profilerSlowCsv;
+        private static bool _profilerContextFailed;
         private static bool _lastProfilerEnabled;
+        private static bool _profilerAllowedAtLaunch;
         private static bool _mainHooksInstalled;
         private static bool _interpolationCoreBound;
         private static bool _lightingCadencePatched;
@@ -57,6 +60,7 @@ namespace TerrariaFpsStub
         private static Func<uint> _getGameUpdateCount;
         private static Func<bool> _getShowSplash;
         private static Func<bool> _getUsingNewLighting;
+        private static Func<int> _getLightingMode;
 
         // High-FPS mouse refresh reflection (Terraria.GameInput.PlayerInput + Microsoft.Xna.Framework.Input.Mouse)
         private static MethodInfo _mouseGetStateMethod;
@@ -100,8 +104,7 @@ namespace TerrariaFpsStub
         private static int _accBetweenSamples;
         private static int _accPaceSamples;
         private static int _renderFrameCount;
-        private static uint _lastTelemetryUpdateCount;
-        private static bool _haveTelemetryUpdateCount;
+        private static readonly TickRateCounter _telemetryTicks = new TickRateCounter();
         private static long _lastPeriodicDiagTimestamp;
         private static bool _lastSplashState = true;
         private static bool _lastMenuState = true;
@@ -111,10 +114,12 @@ namespace TerrariaFpsStub
         {
             _terrariaAssembly = terrariaAssembly;
             _settings = settings;
+            _profilerAllowedAtLaunch = settings.EnableProfiler;
             _interpolation = new InterpolationEngine();
             _pacer = new FramePacer();
             _profiler = new FrameProfiler();
             _profilerCsv = new ProfilerCsvWriter(FrameProfiler.DefaultCsvPath);
+            _profilerSlowCsv = new ProfilerCsvWriter(FrameProfiler.SlowCsvPath, FrameProfiler.SlowCsvHeader);
             _harmony = new Harmony("com.terrariafpsunlocker.hooks");
 
             _detectedGameVersion = ReadGameVersion(gamePath);
@@ -401,6 +406,10 @@ namespace TerrariaFpsStub
                 : null;
 
             _getUsingNewLighting = null;
+            var modeGetter = _lightingModeProp?.GetGetMethod(true);
+            if (modeGetter != null && (_lightingModeProp.PropertyType == typeof(int) ||
+                (_lightingModeProp.PropertyType.IsEnum && Enum.GetUnderlyingType(_lightingModeProp.PropertyType) == typeof(int))))
+                _getLightingMode = BuildStaticMethodGetter<int>(modeGetter);
             if (_usingNewLightingProp != null && _usingNewLightingProp.PropertyType == typeof(bool))
             {
                 MethodInfo getter = _usingNewLightingProp.GetGetMethod(true);
@@ -484,11 +493,14 @@ namespace TerrariaFpsStub
         private static void UpdatePrefix(object __instance)
         {
             if (_settings == null) return;
+            ObserveTelemetryContext();
 
             if (_isActiveProp != null && __instance != null)
             {
                 try { _settings.IsGameFocused = (bool)_isActiveProp.GetValue(__instance, null); } catch { }
             }
+
+            ObserveProfilerContext();
 
             if (IsShowingSplash()) return;
 
@@ -659,6 +671,7 @@ namespace TerrariaFpsStub
             }
 
             _drawStartTimestamp = Stopwatch.GetTimestamp();
+            ObserveProfilerContext();
 
             if (_settings == null || _interpolation == null) return;
 
@@ -667,6 +680,13 @@ namespace TerrariaFpsStub
                 _lastSplashState = true;
                 return;
             }
+
+#if EXPERIMENTAL
+            TileDrawScratchHooks.Refresh(_harmony, _terrariaAssembly, _settings, _versionSupported,
+                _getLightingMode != null ? _getLightingMode() : -1, _interpolation.IsInGameMenu());
+            NineSliceBatchHooks.Refresh(_harmony, _terrariaAssembly, _settings, _versionSupported,
+                _getLightingMode != null ? _getLightingMode() : -1, _interpolation.IsInGameMenu());
+#endif
 
             if (_lastSplashState)
             {
@@ -678,9 +698,9 @@ namespace TerrariaFpsStub
             if (profilerEnabled != _lastProfilerEnabled)
             {
                 _lastProfilerEnabled = profilerEnabled;
-                if (profilerEnabled)
+                if (profilerEnabled && _profilerAllowedAtLaunch)
                 {
-                    FrameProfilerHooks.EnsureInstalled(_harmony, _terrariaAssembly, _profiler);
+                    FrameProfilerHooks.EnsureInstalled(_harmony, _terrariaAssembly, _profiler, _settings);
                     _profiler?.Reset();
                     if (_profiler != null) _profiler.Enabled = true;
                     StubLogger.Info($"FrameProfiler enabled (logging every 3s to stub.log and '{FrameProfiler.DefaultCsvPath}').");
@@ -692,9 +712,12 @@ namespace TerrariaFpsStub
                         _profiler.Enabled = false;
                         _profiler.Reset();
                     }
-                    StubLogger.Info("FrameProfiler disabled.");
+                    StubLogger.Info(profilerEnabled ? "FrameProfiler requires a game restart: enable it before launch to install hooks." : "FrameProfiler disabled.");
                 }
             }
+
+            ObserveProfilerContext();
+            _profiler?.BeginFrame(_drawStartTimestamp);
 
             // Detect whether a logic tick ran since the last drawn frame via Main.GameUpdateCount.
             uint updateCount = ReadGameUpdateCount();
@@ -740,6 +763,8 @@ namespace TerrariaFpsStub
 
         private static Exception PostDrawFinalizer(Exception __exception)
         {
+            ObserveProfilerContext();
+            if (__exception != null && _profiler != null && _profiler.Enabled) _profiler.RejectDraw();
             if (__exception != null && _loggedExceptionCount < 10)
             {
                 _loggedExceptionCount++;
@@ -775,7 +800,7 @@ namespace TerrariaFpsStub
             return __exception;
         }
 
-        private static Func<T> BuildStaticFieldGetter<T>(FieldInfo field)
+        internal static Func<T> BuildStaticFieldGetter<T>(FieldInfo field)
         {
             try
             {
@@ -809,18 +834,21 @@ namespace TerrariaFpsStub
             }
         }
 
-        private static uint ReadGameUpdateCount()
+        private static uint ReadGameUpdateCount() => TryReadGameUpdateCount(out uint count) ? count : 0u;
+
+        private static bool TryReadGameUpdateCount(out uint count)
         {
             try
             {
-                if (_getGameUpdateCount != null) return _getGameUpdateCount();
-                if (_gameUpdateCountProp != null) return (uint)_gameUpdateCountProp.GetValue(null, null);
-                if (_gameUpdateCountField != null) return (uint)_gameUpdateCountField.GetValue(null);
+                if (_getGameUpdateCount != null) { count = _getGameUpdateCount(); return true; }
+                if (_gameUpdateCountProp != null) { count = (uint)_gameUpdateCountProp.GetValue(null, null); return true; }
+                if (_gameUpdateCountField != null) { count = (uint)_gameUpdateCountField.GetValue(null); return true; }
             }
             catch
             {
             }
-            return 0u;
+            count = 0;
+            return false;
         }
 
         private static double ReadUpdateTimeAccumulator()
@@ -881,19 +909,54 @@ namespace TerrariaFpsStub
             try { return _lightingModeProp.GetValue(null, null)?.ToString() ?? "null"; } catch { return "?"; }
         }
 
+        private static void ObserveProfilerContext()
+        {
+            if (_profiler == null || !_profiler.Enabled || _settings == null) return;
+            if (_profilerContextFailed)
+            {
+                _profiler.RejectContext();
+                return;
+            }
+            try
+            {
+                if (_getLightingMode == null || _isActiveProp == null)
+                    throw new InvalidOperationException("Focus or lighting mode getter unavailable.");
+                _profiler.ObserveContext(_settings.IsGameFocused, _interpolation.IsInGameMenu(),
+                    IsShowingSplash(), _getLightingMode(), Stopwatch.GetTimestamp()
+#if EXPERIMENTAL
+                    , TileDrawScratchHooks.Active, NineSliceBatchHooks.Active
+#endif
+                    );
+            }
+            catch (Exception ex)
+            {
+                _profiler.RejectContext();
+                if (!_profilerContextFailed)
+                {
+                    _profilerContextFailed = true;
+                    _settings.HookStatus = "Active (degraded: profiler context unavailable)";
+                    StubLogger.Warn("FrameProfiler capture context degraded: " + ex.Message);
+                }
+            }
+        }
+
+        private static void ObserveTelemetryContext()
+        {
+            try { _telemetryTicks.ObserveContext(_interpolation == null || _interpolation.IsInGameMenu(), IsShowingSplash()); }
+            catch { _telemetryTicks.Reset(); }
+        }
+
         private static void UpdateTelemetry()
         {
             long now = Stopwatch.GetTimestamp();
             double elapsed = (now - _telemetryWindowStart) / (double)Stopwatch.Frequency;
             if (elapsed < 0.25) return;
 
-            uint curUpdateCount = ReadGameUpdateCount();
-            uint updDelta = _haveTelemetryUpdateCount ? curUpdateCount - _lastTelemetryUpdateCount : 0u;
-            _lastTelemetryUpdateCount = curUpdateCount;
-            _haveTelemetryUpdateCount = true;
+            ObserveTelemetryContext();
+            bool counterAvailable = TryReadGameUpdateCount(out uint curUpdateCount);
 
             _settings.CurrentRenderFps = _renderFrameCount / elapsed;
-            _settings.CurrentUpdateTps = updDelta / elapsed;
+            _settings.CurrentUpdateTps = _telemetryTicks.Sample(counterAvailable, curUpdateCount, elapsed);
 
             if (_lastPeriodicDiagTimestamp == 0 || (now - _lastPeriodicDiagTimestamp) / (double)Stopwatch.Frequency >= 3.0)
             {
@@ -917,10 +980,22 @@ namespace TerrariaFpsStub
                         _settings.CurrentUpdateTps,
                         _settings.IsInGameMenu,
                         lightingMode);
-                    StubLogger.Info(report.SummaryLine);
-                    StubLogger.Info(report.PassesLine);
-                    StubLogger.Info(report.RenderTargetsLine);
-                    _profilerCsv?.WriteRow(report.CsvRow);
+                    if (report.Exclusion != ProfileExclusion.None)
+                        StubLogger.Info($"Prof.Skip: reasons={report.Exclusion} frames={report.FrameCount}");
+                    else if (report.FrameCount > 0)
+                    {
+                        StubLogger.Info(report.SummaryLine);
+                        StubLogger.Info(report.PassesLine);
+                        StubLogger.Info(report.RenderTargetsLine);
+                        StubLogger.Info(report.RenderDetailsLine);
+                        if (!string.IsNullOrEmpty(report.SlowFramesLines)) StubLogger.Info(report.SlowFramesLines);
+                        _profilerCsv?.WriteRow(report.CsvRow);
+                        _profilerSlowCsv?.WriteRow(report.SlowCsvRows);
+#if EXPERIMENTAL
+                        TileDrawScratchHooks.LogStatistics();
+                        NineSliceBatchHooks.LogStatistics();
+#endif
+                    }
                 }
 
                 _accDrawTicks = _accBetweenTicks = _accPaceTicks = 0;

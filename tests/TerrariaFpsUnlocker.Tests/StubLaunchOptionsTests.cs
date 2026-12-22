@@ -20,6 +20,8 @@ public class StubLaunchOptionsTests
             "--interp-gore", "1",
             "--frameskip-off", "1",
             "--profiler", "1",
+            "--tile-scratch", "1",
+            "--nine-slice-batch", "1",
             "--", "-skipintro", "second arg"
         });
 
@@ -33,6 +35,8 @@ public class StubLaunchOptionsTests
         Assert.True(opts.InterpolateGore);
         Assert.True(opts.ForceFrameSkipOff);
         Assert.True(opts.EnableProfiler);
+        Assert.True(opts.EnableTileScratch);
+        Assert.True(opts.EnableNineSliceBatch);
         Assert.Equal(new[] { "-skipintro", "second arg" }, opts.GameArgs);
     }
 
@@ -47,6 +51,8 @@ public class StubLaunchOptionsTests
         Assert.Equal(30, opts.PowerSaveFps);
         Assert.True(opts.EnableInterpolation);
         Assert.False(opts.EnableProfiler);
+        Assert.False(opts.EnableTileScratch);
+        Assert.False(opts.EnableNineSliceBatch);
         Assert.Empty(opts.GameArgs);
     }
 }

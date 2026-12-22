@@ -5,6 +5,7 @@ public sealed class Config
     public string GamePath { get; set; } = string.Empty;
 
     // Startup & lifecycle (mirrors genshin-fps-unlock)
+    public bool CheckForUpdatesOnStartup { get; set; } = true;
     public bool AutoStart { get; set; } = false;
     public bool AutoClose { get; set; } = false;
     public bool StartMinimized { get; set; } = false;
@@ -29,6 +30,8 @@ public sealed class Config
     public bool InterpolateGore { get; set; } = true;
     public bool ForceFrameSkipOff { get; set; } = true;
     public bool EnableProfiler { get; set; } = false;
+    public bool EnableTileScratch { get; set; } = false;
+    public bool EnableNineSliceBatch { get; set; } = false;
 
     public string AdditionalCommandLine { get; set; } = string.Empty;
 

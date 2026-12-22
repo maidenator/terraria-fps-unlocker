@@ -10,6 +10,8 @@ public sealed class SettingsForm : Form
 
     // General tab
     private readonly TextBox _txtGamePath;
+    private readonly CheckBox _chkUpdates;
+    private readonly ComboBox _channel;
     private readonly CheckBox _chkAutoStart;
     private readonly CheckBox _chkAutoClose;
     private readonly CheckBox _chkStartMinimized;
@@ -31,8 +33,12 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _chkInterpGore;
     private readonly CheckBox _chkForceFrameSkipOff;
     private readonly CheckBox _chkEnableProfiler;
+#if EXPERIMENTAL
+    private readonly CheckBox _chkTileScratch;
+    private readonly CheckBox _chkNineSliceBatch;
+#endif
 
-    public SettingsForm(ConfigService configService, GameLocatorService gameLocator)
+    public SettingsForm(ConfigService configService, GameLocatorService gameLocator, Func<Form, Task> checkUpdates)
     {
         _configService = configService;
         _gameLocator = gameLocator;
@@ -42,7 +48,7 @@ public sealed class SettingsForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(460, 370);
+        ClientSize = new Size(460, 402);
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -50,7 +56,7 @@ public sealed class SettingsForm : Form
         var tabs = new TabControl
         {
             Location = new Point(12, 12),
-            Size = new Size(436, 306)
+            Size = new Size(436, 338)
         };
 
         // --- Tab 1: General ---
@@ -134,25 +140,61 @@ public sealed class SettingsForm : Form
         _chkInterpEntities = new CheckBox { Text = "Interpolate Entities (Players, Swing, NPCs, Projectiles, Items, Dust)", Location = new Point(32, 48), AutoSize = true };
         _chkInterpGore = new CheckBox { Text = "Interpolate Gore effects", Location = new Point(32, 76), AutoSize = true };
         _chkForceFrameSkipOff = new CheckBox { Text = "Force Frame Skip OFF (required for >60 FPS rendering)", Location = new Point(12, 112), AutoSize = true };
-        _chkEnableProfiler = new CheckBox { Text = "Enable Frame Profiler (logs per-pass timings to stub.log && CSV)", Location = new Point(12, 140), AutoSize = true };
+        _chkEnableProfiler = new CheckBox { Text = "Enable Frame Profiler (enable before launch; logs && CSV)", Location = new Point(12, 140), AutoSize = true };
+#if EXPERIMENTAL
+        var trials = new TabPage("Experimental");
+        var warning = new Label { Text = "These rendering options may cause glitches or lower performance. Both are off by default.", Location = new(12, 16), Size = new(398, 44) };
+        _chkTileScratch = new CheckBox { Text = "Reuse tile drawing scratch (Color)", Location = new Point(12, 70), AutoSize = true };
+        _chkNineSliceBatch = new CheckBox { Text = "Batch nine-slice tiles (Color)", Location = new Point(12, 102), AutoSize = true };
 
+        var reset = new Button { Text = "Reset Experimental Settings", Location = new(12, 150), Size = new(198, 30) };
+        reset.Click += (_, _) => _chkTileScratch.Checked = _chkNineSliceBatch.Checked = false;
+        trials.Controls.AddRange([warning, _chkTileScratch, _chkNineSliceBatch, reset]);
+#endif
         var lblNote = new Label
         {
-            Text = "How it works: Terraria's native 60 Hz accumulator and VSync run untouched while Main.DoDraw interpolates entity positions, rotations, gfxOffY, weapon swings, and the camera pan (scope zoom) between ticks (guarded against mid-draw teleports). In Color lighting mode, lighting stages run at a 15 Hz vanilla cadence to cut CPU overhead. Terraria.exe is never modified on disk.",
-            Location = new Point(12, 174),
-            Size = new Size(404, 92),
+            Text = "Interpolation keeps Terraria's 60 TPS logic and native VSync. Color lighting runs at a 15 Hz cadence. Game files are never modified.",
+            Location = new Point(12, 184),
+            Size = new Size(404, 72),
             ForeColor = SystemColors.GrayText
         };
 
         tabEngine.Controls.AddRange([_chkEnableInterp, _chkInterpEntities, _chkInterpGore, _chkForceFrameSkipOff, _chkEnableProfiler, lblNote]);
         tabs.TabPages.Add(tabEngine);
+#if EXPERIMENTAL
+        tabs.TabPages.Add(trials);
+#endif
 
-        Controls.Add(tabs);
-
-        var btnSave = new Button { Text = "Save", Location = new Point(286, 330), Size = new Size(78, 28), DialogResult = DialogResult.OK };
+        var btnSave = new Button { Text = "Save", Location = new Point(286, 362), Size = new Size(78, 28), DialogResult = DialogResult.OK };
         btnSave.Click += (_, _) => SaveAndClose();
 
-        var btnCancel = new Button { Text = "Cancel", Location = new Point(370, 330), Size = new Size(78, 28), DialogResult = DialogResult.Cancel };
+        var updates = new TabPage("Updates");
+        _chkUpdates = new CheckBox { Text = "Check for updates on startup", AutoSize = true, Location = new(14, 18) };
+        var version = new Label { Text = $"Installed version: v{Utility.AppVersion.Display}", AutoSize = true, Location = new(14, 56) };
+        var channelLabel = new Label { Text = "Release channel", Location = new(14, 90), AutoSize = true };
+        _channel = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new(14, 112), Width = 246 };
+        _channel.Items.AddRange(["Stable (recommended)", "Experimental + stable"]);
+        _channel.SelectedIndex = (int)_configService.Channel;
+        var hint = new Label { Text = "Saving a channel change checks for releases. Installing a different build switches settings profiles.", Location = new(14, 150), Size = new(386, 48) };
+        var check = new Button { Text = "Check for Updates", Location = new(14, 204), Size = new(204, 30) };
+        _channel.SelectedIndexChanged += (_, _) => check.Text = _channel.SelectedIndex == (int)_configService.Channel
+            ? "Check for Updates" : "Save and Check for Updates";
+        check.Click += async (_, _) =>
+        {
+            if (_channel.SelectedIndex != (int)_configService.Channel)
+            {
+                btnSave.PerformClick();
+                return;
+            }
+            check.Enabled = false;
+            await checkUpdates(this);
+            if (!IsDisposed) check.Enabled = true;
+        };
+        updates.Controls.AddRange([_chkUpdates, version, channelLabel, _channel, hint, check]);
+        tabs.TabPages.Add(updates);
+        Controls.Add(tabs);
+
+        var btnCancel = new Button { Text = "Cancel", Location = new Point(370, 362), Size = new Size(78, 28), DialogResult = DialogResult.Cancel };
 
         AcceptButton = btnSave;
         CancelButton = btnCancel;
@@ -165,6 +207,7 @@ public sealed class SettingsForm : Form
     {
         Config cfg = _configService.Config;
         _txtGamePath.Text = cfg.GamePath;
+        _chkUpdates.Checked = cfg.CheckForUpdatesOnStartup;
         _chkAutoStart.Checked = cfg.AutoStart;
         _chkAutoClose.Checked = cfg.AutoClose;
         _chkStartMinimized.Checked = cfg.StartMinimized;
@@ -184,6 +227,10 @@ public sealed class SettingsForm : Form
         _chkInterpGore.Checked = cfg.InterpolateGore;
         _chkForceFrameSkipOff.Checked = cfg.ForceFrameSkipOff;
         _chkEnableProfiler.Checked = cfg.EnableProfiler;
+#if EXPERIMENTAL
+        _chkTileScratch.Checked = cfg.EnableTileScratch;
+        _chkNineSliceBatch.Checked = cfg.EnableNineSliceBatch;
+#endif
 
         UpdateEnabledStates();
     }
@@ -240,9 +287,29 @@ public sealed class SettingsForm : Form
             return;
         }
 
+        var channel = (UpdateChannel)_channel.SelectedIndex;
+        if (channel != _configService.Channel)
+        {
+            if (channel == UpdateChannel.Experimental && MessageBox.Show(this,
+                "Experimental releases may crash, render incorrectly or reduce performance. Use this channel?",
+                "Experimental updates", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                DialogResult = DialogResult.None;
+                return;
+            }
+            try { _configService.SetChannel(channel); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                MessageBox.Show(this, ex.Message, "Could not save the update channel");
+                DialogResult = DialogResult.None;
+                return;
+            }
+        }
+
         _configService.Update(cfg =>
         {
             cfg.GamePath = path;
+            cfg.CheckForUpdatesOnStartup = _chkUpdates.Checked;
             cfg.AutoStart = _chkAutoStart.Checked;
             cfg.AutoClose = _chkAutoClose.Checked;
             cfg.StartMinimized = _chkStartMinimized.Checked;
@@ -262,6 +329,10 @@ public sealed class SettingsForm : Form
             cfg.InterpolateGore = _chkInterpGore.Checked;
             cfg.ForceFrameSkipOff = _chkForceFrameSkipOff.Checked;
             cfg.EnableProfiler = _chkEnableProfiler.Checked;
+#if EXPERIMENTAL
+            cfg.EnableTileScratch = _chkTileScratch.Checked;
+            cfg.EnableNineSliceBatch = _chkNineSliceBatch.Checked;
+#endif
         });
     }
 }

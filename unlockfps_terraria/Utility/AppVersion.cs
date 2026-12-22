@@ -4,6 +4,12 @@ namespace unlockfps_terraria.Utility;
 
 internal static class AppVersion
 {
+#if EXPERIMENTAL
+    public static bool Experimental => true;
+#else
+    public static bool Experimental => false;
+#endif
+
     public static string Display
     {
         get

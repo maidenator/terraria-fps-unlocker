@@ -17,7 +17,9 @@ public class IpcProtocolTests
             InterpolateEntities = false,
             InterpolateGore = true,
             FrameSkipOff = true,
-            EnableProfiler = true
+            EnableProfiler = true,
+            EnableTileScratch = true,
+            EnableNineSliceBatch = true
         });
 
         var values = new Dictionary<string, string>();
@@ -33,6 +35,8 @@ public class IpcProtocolTests
         Assert.Equal("1", values["interp_gore"]);
         Assert.Equal("1", values["frameskip_off"]);
         Assert.Equal("1", values["profiler"]);
+        Assert.Equal("1", values["tile_scratch"]);
+        Assert.Equal("1", values["nine_slice_batch"]);
     }
 
     [Theory]

@@ -1,11 +1,42 @@
 using unlockfps_terraria.Models;
 using unlockfps_terraria.Services;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using Xunit;
 
 namespace TerrariaFpsUnlocker.Tests;
 
 public class ProcessServiceTests
 {
+    [Fact]
+    public void EmbeddedRuntime_ContainsTheTelemetryFixAndGroupedProfiler()
+    {
+        using var resource=typeof(ProcessService).Assembly.GetManifestResourceStream("unlockfps_terraria.Resources.TerrariaFpsStub.exe");
+        Assert.NotNull(resource);
+        using var pe=new PEReader(resource);
+        var metadata=pe.GetMetadataReader();
+        var types=metadata.TypeDefinitions.Select(handle=>metadata.GetString(metadata.GetTypeDefinition(handle).Name)).ToArray();
+        Assert.Contains("TickRateCounter",types);
+        Assert.Contains("GroupedDrawHooks",types);
+        bool experimental = unlockfps_terraria.Utility.AppVersion.Display.Contains("-experimental.");
+        Assert.Equal(experimental, unlockfps_terraria.Utility.AppVersion.Experimental);
+        foreach (string name in new[] { "TileDrawScratchHooks", "TileDrawScratchPool", "NineSliceBatchHooks", "NineSliceEmitter", "NineSliceGeometry" })
+            Assert.Equal(experimental, types.Contains(name));
+        Assert.NotEqual(Guid.Empty,metadata.GetGuid(metadata.GetModuleDefinition().Mvid));
+        Assert.Equal(Machine.I386,pe.PEHeaders.CoffHeader.Machine);
+    }
+    [Fact]
+    public void RuntimeBuildId_IsStableAndChangesWithEitherEmbeddedPayload()
+    {
+        byte[] stub = { 1, 2, 3 }, harmony = { 4, 5 };
+        string id = ProcessService.GetRuntimeBuildId(stub, harmony);
+        Assert.Equal(id, ProcessService.GetRuntimeBuildId((byte[])stub.Clone(), (byte[])harmony.Clone()));
+        Assert.Equal(64, id.Length);
+        Assert.NotEqual(id, ProcessService.GetRuntimeBuildId(new byte[] { 1, 2, 9 }, harmony));
+        Assert.NotEqual(id, ProcessService.GetRuntimeBuildId(stub, new byte[] { 4, 9 }));
+        Assert.NotEqual(ProcessService.GetRuntimeBuildId(new byte[] { 1 }, new byte[] { 2, 3 }),
+            ProcessService.GetRuntimeBuildId(new byte[] { 1, 2 }, new byte[] { 3 }));
+    }
     [Fact]
     public void SplitCommandLine_HandlesQuotesAndBackslashes()
     {
@@ -42,6 +73,8 @@ public class ProcessServiceTests
             InterpolateGore = true,
             ForceFrameSkipOff = true,
             EnableProfiler = true,
+            EnableTileScratch = true,
+            EnableNineSliceBatch = true,
             AdditionalCommandLine = "-skipintro \"my arg\""
         };
 
@@ -55,6 +88,8 @@ public class ProcessServiceTests
         Assert.Equal("20", args[args.IndexOf("--powersavefps") + 1]);
         Assert.Equal("0", args[args.IndexOf("--interp-ent") + 1]);
         Assert.Equal("1", args[args.IndexOf("--profiler") + 1]);
+        Assert.Equal("1", args[args.IndexOf("--tile-scratch") + 1]);
+        Assert.Equal("1", args[args.IndexOf("--nine-slice-batch") + 1]);
 
         int separator = args.IndexOf("--");
         Assert.True(separator > 0);

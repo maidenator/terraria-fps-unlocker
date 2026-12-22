@@ -108,6 +108,8 @@ namespace TerrariaFpsStub
         public volatile bool InterpolateGore = true;
         public volatile bool ForceFrameSkipOff = true;
         public volatile bool EnableProfiler = false;
+        public volatile bool EnableTileScratch = false;
+        public volatile bool EnableNineSliceBatch = false;
 
         // Live runtime telemetry updated by the game loop
         public volatile bool IsGameFocused = true;
