@@ -7,12 +7,16 @@ using unlockfps_terraria.Utility;
 
 namespace unlockfps_terraria.UI;
 
-public sealed class MainForm : Form
+internal sealed class MainForm : Form
 {
     private readonly ConfigService _configService;
     private readonly GameLocatorService _gameLocator;
     private readonly IpcService _ipcService;
     private readonly ProcessService _processService;
+    private readonly UpdateService _updates;
+    private int _updateRequest;
+    private UpdateInfo? _pending;
+    private bool _updating;
 
     private readonly MenuStrip _menuStrip;
     private readonly NumericUpDown _nudFps;
@@ -36,17 +40,19 @@ public sealed class MainForm : Form
         ConfigService configService,
         GameLocatorService gameLocator,
         IpcService ipcService,
-        ProcessService processService)
+        ProcessService processService, UpdateService updates)
     {
         _configService = configService;
         _gameLocator = gameLocator;
         _ipcService = ipcService;
         _processService = processService;
+        _updates = updates;
+        Activated += (_, _) => BeginInvokeSafe(OfferPendingUpdate);
 
         Icon appIcon = AppIconFactory.CreateAppIcon();
         Icon = appIcon;
 
-        Text = "Terraria FPS Unlocker";
+        Text = AppVersion.Experimental ? "Terraria FPS Unlocker — Experimental" : "Terraria FPS Unlocker";
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -61,6 +67,7 @@ public sealed class MainForm : Form
         optionsMenu.DropDownItems.Add("&Settings...", null, (_, _) => OpenSettings());
         optionsMenu.DropDownItems.Add("Open &Game Folder", null, (_, _) => OpenGameFolder());
         optionsMenu.DropDownItems.Add("Open Stub &Log", null, (_, _) => OpenStubLog());
+        optionsMenu.DropDownItems.Add("Open &Profiler CSV", null, (_, _) => OpenProfilerCsv());
         optionsMenu.DropDownItems.Add("Copy &Diagnostics", null, (_, _) => CopyDiagnostics());
         optionsMenu.DropDownItems.Add(new ToolStripSeparator());
         _stopGameItem = new ToolStripMenuItem("S&top Terraria", null, (_, _) => _processService.StopGame()) { Enabled = false };
@@ -199,6 +206,8 @@ public sealed class MainForm : Form
         _trayStopItem = new ToolStripMenuItem("Stop Terraria", null, (_, _) => _processService.StopGame()) { Enabled = false };
         trayMenu.Items.Add(_trayStopItem);
         trayMenu.Items.Add("Settings...", null, (_, _) => OpenSettings());
+        trayMenu.Items.Add("Open Stub Log", null, (_, _) => OpenStubLog());
+        trayMenu.Items.Add("Open Profiler CSV", null, (_, _) => OpenProfilerCsv());
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Exit", null, (_, _) => ExitApplication());
 
@@ -222,6 +231,63 @@ public sealed class MainForm : Form
         Load += OnMainFormLoad;
         Resize += OnMainFormResize;
         FormClosing += OnMainFormClosing;
+    }
+
+    internal void OnLauncherShown(bool restarted)
+    {
+        if (!restarted && UpdateInstaller.IsPublished && _configService.Config.CheckForUpdatesOnStartup)
+            _ = CheckUpdatesAsync();
+    }
+
+    private async Task CheckUpdatesAsync(Form? manualOwner = null)
+    {
+        int request = ++_updateRequest;
+        _pending = null;
+        try
+        {
+            var update = await _updates.CheckAsync(_configService.Channel, manualOwner != null);
+            if (request != _updateRequest || IsDisposed || manualOwner?.IsDisposed == true || _updating) return;
+            if (manualOwner == null)
+            {
+                _pending = update;
+                OfferPendingUpdate();
+            }
+            else if (update == null)
+                MessageBox.Show(manualOwner, "You're running the latest version.", "Updates");
+            else if (!CanInstall())
+                MessageBox.Show(manualOwner, $"{update.Tag} is available. Close Terraria before updating.", "Updates");
+            else
+                OfferUpdate(update, manualOwner);
+        }
+        catch (Exception ex)
+        {
+            if (request == _updateRequest && manualOwner is { IsDisposed: false })
+                MessageBox.Show(manualOwner, "Could not check GitHub for updates. Try again later.\n\n" + ex.Message, "Updates");
+        }
+    }
+
+    private bool CanInstall() => _processService.State == GameRunState.Idle && !ProcessService.IsVanillaTerrariaAlreadyRunning();
+
+    private void OfferPendingUpdate()
+    {
+        if (_pending == null || _updating || !Visible || WindowState == FormWindowState.Minimized ||
+            ActiveForm != this || !_configService.Config.CheckForUpdatesOnStartup || !CanInstall()) return;
+        OfferUpdate(_pending, this);
+    }
+
+    private void OfferUpdate(UpdateInfo update, Form owner)
+    {
+        _pending = null;
+        _updating = true;
+        try
+        {
+            using var prompt = new UpdateForm(update, _updates, CanInstall);
+            if (prompt.ShowDialog(owner) != DialogResult.OK) return;
+            if (owner != this) owner.Close();
+            _updating = false;
+            ExitApplication();
+        }
+        finally { _updating = false; }
     }
 
     private void OnMainFormLoad(object? sender, EventArgs e)
@@ -346,6 +412,7 @@ public sealed class MainForm : Form
 
     private void StartGameWithFeedback()
     {
+        if (_updating) return;
         string gamePath = _configService.Config.GamePath;
         if (GameLocatorService.IsValidGamePath(gamePath) && !_processService.IsXnaFrameworkInstalled(gamePath))
         {
@@ -419,6 +486,7 @@ public sealed class MainForm : Form
                     _trayStopItem.Enabled = false;
                     _statusDot.BackColor = Color.Gray;
                     _lblStatus.Text = "Idle — Ready to launch Terraria";
+                    if (!_configService.Config.AutoClose) BeginInvokeSafe(OfferPendingUpdate);
                     _notifyIcon.Text = "Terraria FPS Unlocker (Idle)";
                     break;
 
@@ -493,10 +561,13 @@ public sealed class MainForm : Form
 
     private void OpenSettings()
     {
-        using var settingsForm = new SettingsForm(_configService, _gameLocator);
+        if (_updating) return;
+        var previous = _configService.Channel;
+        using var settingsForm = new SettingsForm(_configService, _gameLocator, CheckUpdatesAsync);
         if (settingsForm.ShowDialog(this) == DialogResult.OK)
         {
             SyncUiFromConfig();
+            if (previous != _configService.Channel) _ = CheckUpdatesAsync(this);
         }
     }
 
@@ -524,6 +595,30 @@ public sealed class MainForm : Form
         else
         {
             MessageBox.Show(this, "No runtime stub log found yet. Launch Terraria at least once to generate a log.", "Terraria FPS Unlocker", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+    }
+
+    private void OpenProfilerCsv()
+    {
+        string csvPath = _processService.ProfilerCsvPath;
+        if (!File.Exists(csvPath))
+        {
+            MessageBox.Show(
+                this,
+                "No profiler CSV found yet. Enable 'Frame Profiler' in Settings → Terraria Engine while Terraria is running to generate profiler.csv.",
+                "Terraria FPS Unlocker",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(csvPath) { UseShellExecute = true });
+        }
+        catch
+        {
+            Process.Start(new ProcessStartInfo("notepad.exe", $"\"{csvPath}\"") { UseShellExecute = true });
         }
     }
 
@@ -596,8 +691,9 @@ public sealed class MainForm : Form
             $"Config: targetFps={cfg.EffectiveConfiguredFps} uncapped={cfg.UncappedFps} " +
             $"powersave={cfg.UsePowerSave}({cfg.PowerSaveFps}) interp={cfg.EnableInterpolation} " +
             $"entities={cfg.InterpolateEntities} gore={cfg.InterpolateGore} frameskipOff={cfg.ForceFrameSkipOff} " +
-            $"priority={cfg.Priority}");
+            $"profiler={cfg.EnableProfiler} tileScratch={cfg.EnableTileScratch} nineSliceBatch={cfg.EnableNineSliceBatch} priority={cfg.Priority}");
         sb.AppendLine($"Stub log: {_processService.StubLogPath}");
+        sb.AppendLine($"Profiler CSV: {_processService.ProfilerCsvPath}");
         sb.AppendLine("--- stub log (last 80 lines) ---");
         try
         {
@@ -671,6 +767,7 @@ public sealed class MainForm : Form
 
     private void ExitApplication()
     {
+        if (_updating) return;
         _allowClose = true;
         _notifyIcon.Visible = false;
         Close();

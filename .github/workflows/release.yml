@@ -26,9 +26,9 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          if ($tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$') {
-            throw "Tag '$tag' is not valid SemVer (expected vX.Y.Z or vX.Y.Z-prerelease)."
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -cnotmatch '^v(\d+\.\d+\.\d+(-experimental\.[1-9][0-9]{0,8})?)$') {
+            throw "Tag '$tag' is not valid SemVer (expected vX.Y.Z or vX.Y.Z-experimental.N)."
           }
           $semver = $Matches[1]
           $baseVersion = ($semver -split '-')[0]
@@ -61,7 +61,7 @@ jobs:
           Write-Host "Building version $semver from Directory.Build.props Version=$declaredVersion (AssemblyVersion=$baseVersion.0, Prerelease=$isPrerelease, CustomNotes=$hasNotes)"
 
       - name: Run unit tests
-        run: dotnet test terraria-fps-unlocker.sln -c Release
+        run: dotnet test terraria-fps-unlocker.sln -c Release -p:Version=${{ steps.version.outputs.semver }}
 
       - name: Build and publish (shared Build.cmd)
         shell: cmd

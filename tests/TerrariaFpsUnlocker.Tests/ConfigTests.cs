@@ -15,6 +15,9 @@ public class ConfigTests
         Assert.Equal(144, cfg.EffectiveConfiguredFps);
         Assert.Equal(30, cfg.PowerSaveFps);
         Assert.Equal(3, cfg.Priority);
+        Assert.False(cfg.EnableProfiler);
+        Assert.False(cfg.EnableTileScratch);
+        Assert.False(cfg.EnableNineSliceBatch);
     }
 
     [Fact]

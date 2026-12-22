@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x86</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <DefineConstants>$(DefineConstants);EXPERIMENTAL</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../TerrariaFpsStub/FrameProfiler.cs" Link="Stub/FrameProfiler.cs" />
+    <Compile Include="../../TerrariaFpsStub/RuntimeSettings.cs" Link="Stub/RuntimeSettings.cs" />
+    <Compile Include="../../TerrariaFpsStub/SolidTileSampler.cs" Link="Stub/SolidTileSampler.cs" />
+    <Compile Include="../../TerrariaFpsStub/TileDrawScratchHooks.cs" Link="Stub/TileDrawScratchHooks.cs" />
+    <Compile Include="../../TerrariaFpsStub/TileDrawScratchPool.cs" Link="Stub/TileDrawScratchPool.cs" />
+    <PackageReference Include="Lib.Harmony" Version="2.3.3" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

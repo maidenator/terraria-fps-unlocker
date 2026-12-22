@@ -150,6 +150,18 @@ namespace TerrariaFpsStub
                         if (IpcProtocol.TryParseBool(val, out bool frameSkipOff))
                             _settings.ForceFrameSkipOff = frameSkipOff;
                         break;
+                    case "profiler":
+                        if (IpcProtocol.TryParseBool(val, out bool enableProfiler))
+                            _settings.EnableProfiler = enableProfiler;
+                        break;
+                    case "tile_scratch":
+                        if (IpcProtocol.TryParseBool(val, out bool tileScratch))
+                            _settings.EnableTileScratch = tileScratch;
+                        break;
+                    case "nine_slice_batch":
+                        if (IpcProtocol.TryParseBool(val, out bool nineSliceBatch))
+                            _settings.EnableNineSliceBatch = nineSliceBatch;
+                        break;
                 }
             });
         }

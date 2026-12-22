@@ -12,6 +12,7 @@
     <ApplicationIcon>Resources\app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <PublishSingleFile>false</PublishSingleFile>
+    <DefineConstants Condition="'$(PublishSingleFile)' == 'true' and '$(Configuration)' == 'Release'">$(DefineConstants);PUBLISHED_LAUNCHER</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

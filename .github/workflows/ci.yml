@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
 
 permissions:
@@ -29,3 +29,10 @@ jobs:
 
       - name: Test
         run: dotnet test terraria-fps-unlocker.sln -c Release --no-build --verbosity normal
+
+      - name: Test experimental launcher and embedded runtime
+        shell: pwsh
+        run: |
+          [xml]$props = Get-Content -Raw Directory.Build.props
+          $version = $props.Project.PropertyGroup.Version
+          dotnet test terraria-fps-unlocker.sln -c Release --no-restore "-p:Version=$version-experimental.1"

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using unlockfps_terraria.Models;
 using unlockfps_terraria.Utility;
@@ -23,6 +24,8 @@ public sealed class ProcessService : IDisposable
     public GameRunState State => _state;
     public string StubLogPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaFpsUnlocker", "stub.log");
+    public string ProfilerCsvPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaFpsUnlocker", "profiler.csv");
 
     public event Action<GameRunState>? StateChanged;
     public event Action? GameExited;
@@ -306,7 +309,7 @@ public sealed class ProcessService : IDisposable
         StateChanged?.Invoke(newState);
     }
 
-    private static bool IsVanillaTerrariaAlreadyRunning()
+    internal static bool IsVanillaTerrariaAlreadyRunning()
     {
         try
         {
@@ -335,22 +338,35 @@ public sealed class ProcessService : IDisposable
 
     private static string ExtractEmbeddedStubFiles()
     {
-        string version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "dev";
+        string version = AppVersion.Display;
+        byte[] stub = ReadRuntimeResource(StubExeResourceName);
+        byte[] harmony = ReadRuntimeResource(HarmonyDllResourceName);
         string runtimeBase = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaFpsUnlocker", "runtime");
-        string runtimeDir = Path.Combine(runtimeBase, version);
+        string runtimeDir = Path.Combine(runtimeBase, version, GetRuntimeBuildId(stub, harmony));
         Directory.CreateDirectory(runtimeDir);
 
         string stubExePath = Path.Combine(runtimeDir, "TerrariaFpsStub.exe");
         string harmonyDllPath = Path.Combine(runtimeDir, "0Harmony.dll");
 
-        ExtractResourceToFile(StubExeResourceName, stubExePath);
-        ExtractResourceToFile(HarmonyDllResourceName, harmonyDllPath);
+        ExtractResourceToFile(stub, stubExePath);
+        ExtractResourceToFile(harmony, harmonyDllPath);
 
         return stubExePath;
     }
 
-    private static void ExtractResourceToFile(string resourceName, string targetPath)
+    internal static string GetRuntimeBuildId(byte[] stub, byte[] harmony)
+    {
+        ArgumentNullException.ThrowIfNull(stub);
+        ArgumentNullException.ThrowIfNull(harmony);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(BitConverter.GetBytes(stub.Length));
+        hash.AppendData(stub);
+        hash.AppendData(harmony);
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    private static byte[] ReadRuntimeResource(string resourceName)
     {
         Assembly asm = Assembly.GetExecutingAssembly();
         using Stream? stream = asm.GetManifestResourceStream(resourceName);
@@ -367,7 +383,12 @@ public sealed class ProcessService : IDisposable
             if (read <= 0) break;
             offset += read;
         }
+        if (offset != payload.Length) throw new EndOfStreamException($"Embedded runtime resource '{resourceName}' is incomplete.");
+        return payload;
+    }
 
+    private static void ExtractResourceToFile(byte[] payload, string targetPath)
+    {
         if (File.Exists(targetPath))
         {
             try
@@ -401,7 +422,10 @@ public sealed class ProcessService : IDisposable
             "--interp", cfg.EnableInterpolation ? "1" : "0",
             "--interp-ent", cfg.InterpolateEntities ? "1" : "0",
             "--interp-gore", cfg.InterpolateGore ? "1" : "0",
-            "--frameskip-off", cfg.ForceFrameSkipOff ? "1" : "0"
+            "--frameskip-off", cfg.ForceFrameSkipOff ? "1" : "0",
+            "--profiler", cfg.EnableProfiler ? "1" : "0",
+            "--tile-scratch", cfg.EnableTileScratch ? "1" : "0",
+            "--nine-slice-batch", cfg.EnableNineSliceBatch ? "1" : "0"
         };
 
         if (!string.IsNullOrWhiteSpace(cfg.AdditionalCommandLine))

@@ -36,6 +36,7 @@ namespace TerrariaFpsStub
                 string gameDir = Path.GetDirectoryName(options.GamePath);
                 string stubPath = Assembly.GetExecutingAssembly().Location;
                 string stubDir = Path.GetDirectoryName(stubPath);
+                StubLogger.Info($"Runtime identity: path='{stubPath}' mvid={FrameProfiler.RuntimeBuildId} profilerSchema={FrameProfiler.CsvSchemaVersion} profilerColumns={FrameProfiler.CsvHeader.Split(',').Length}.");
 
                 StubLogger.Info($"TerrariaFpsStub v{GetHostVersion()} hosting Terraria non-destructively from '{options.GamePath}' (pipe='{options.PipeName}', targetFps={options.TargetFps}).");
 
@@ -71,7 +72,10 @@ namespace TerrariaFpsStub
                     options.EnableInterpolation,
                     options.InterpolateEntities,
                     options.InterpolateGore,
-                    options.ForceFrameSkipOff);
+                    options.ForceFrameSkipOff,
+                    options.EnableProfiler,
+                    options.EnableTileScratch,
+                    options.EnableNineSliceBatch);
 
                 int exitCode = terrariaDomain.ExecuteAssembly(options.GamePath, options.GameArgs);
 
@@ -194,7 +198,10 @@ namespace TerrariaFpsStub
             bool enableInterpolation,
             bool interpolateEntities,
             bool interpolateGore,
-            bool forceFrameSkipOff)
+            bool forceFrameSkipOff,
+            bool enableProfiler,
+            bool enableTileScratch,
+            bool enableNineSliceBatch)
         {
             // Append to the log already seeded by the default AppDomain (do not truncate it).
             StubLogger.Initialize(reset: false);
@@ -244,7 +251,10 @@ namespace TerrariaFpsStub
                 EnableInterpolation = enableInterpolation,
                 InterpolateEntities = interpolateEntities,
                 InterpolateGore = interpolateGore,
-                ForceFrameSkipOff = forceFrameSkipOff
+                ForceFrameSkipOff = forceFrameSkipOff,
+                EnableProfiler = enableProfiler,
+                EnableTileScratch = enableTileScratch,
+                EnableNineSliceBatch = enableNineSliceBatch
             };
 
             _ipcClient = new IpcClient(pipeName, settings);

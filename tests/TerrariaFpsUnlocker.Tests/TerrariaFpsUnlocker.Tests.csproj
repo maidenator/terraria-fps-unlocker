@@ -7,6 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- The fixture links the experimental renderer sources even when inspecting a stable launcher. -->
+    <DefineConstants>$(DefineConstants);EXPERIMENTAL</DefineConstants>
     <RollForward>Major</RollForward>
   </PropertyGroup>
 
@@ -14,17 +16,27 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" PrivateAssets="all" />
+    <PackageReference Include="Lib.Harmony" Version="2.3.3" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\unlockfps_terraria\unlockfps_terraria.csproj" />
   </ItemGroup>
 
-  <!-- Link pure stub source files so they can be tested on modern .NET without loading Harmony/game hooks. -->
+  <!-- Link stub logic for modern .NET tests; scratch hook tests patch a small fixture, not game binaries. -->
   <ItemGroup>
     <Compile Include="..\..\TerrariaFpsStub\StubLaunchOptions.cs" Link="Stub\StubLaunchOptions.cs" />
     <Compile Include="..\..\TerrariaFpsStub\InterpolationEngine.cs" Link="Stub\InterpolationEngine.cs" />
     <Compile Include="..\..\TerrariaFpsStub\RuntimeSettings.cs" Link="Stub\RuntimeSettings.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\TickRateCounter.cs" Link="Stub\TickRateCounter.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\FrameProfiler.cs" Link="Stub\FrameProfiler.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\GroupedDrawHooks.cs" Link="Stub\GroupedDrawHooks.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\TileDrawScratchPool.cs" Link="Stub\TileDrawScratchPool.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\TileDrawScratchHooks.cs" Link="Stub\TileDrawScratchHooks.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\SolidTileSampler.cs" Link="Stub\SolidTileSampler.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\NineSliceGeometry.cs" Link="Stub\NineSliceGeometry.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\NineSliceEmitter.cs" Link="Stub\NineSliceEmitter.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\NineSliceBatchHooks.cs" Link="Stub\NineSliceBatchHooks.cs" />
   </ItemGroup>
 
 </Project>

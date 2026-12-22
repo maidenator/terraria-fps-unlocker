@@ -17,6 +17,9 @@ namespace TerrariaFpsStub
         public bool InterpolateEntities = true;
         public bool InterpolateGore = true;
         public bool ForceFrameSkipOff = true;
+        public bool EnableProfiler = false;
+        public bool EnableTileScratch = false;
+        public bool EnableNineSliceBatch = false;
         public string[] GameArgs = Array.Empty<string>();
 
         public static StubLaunchOptions Parse(string[] args)
@@ -81,6 +84,18 @@ namespace TerrariaFpsStub
                         break;
                     case "--frameskip-off":
                         opts.ForceFrameSkipOff = v == "1";
+                        i++;
+                        break;
+                    case "--profiler":
+                        opts.EnableProfiler = v == "1";
+                        i++;
+                        break;
+                    case "--tile-scratch":
+                        opts.EnableTileScratch = v == "1";
+                        i++;
+                        break;
+                    case "--nine-slice-batch":
+                        opts.EnableNineSliceBatch = v == "1";
                         i++;
                         break;
                 }

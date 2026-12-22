@@ -9,8 +9,14 @@ internal static class Program
     private const string SingleInstanceMutexName = @"Local\TerrariaFpsUnlocker_SingleInstance";
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.FirstOrDefault() == "--apply-update")
+        {
+            UpdateInstaller.Apply(args);
+            return;
+        }
+
         using var mutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
@@ -29,6 +35,7 @@ internal static class Program
         services.AddSingleton<GameLocatorService>();
         services.AddSingleton<IpcService>();
         services.AddSingleton<ProcessService>();
+        services.AddSingleton<UpdateService>();
         services.AddTransient<MainForm>();
 
         using ServiceProvider provider = services.BuildServiceProvider();
@@ -36,6 +43,7 @@ internal static class Program
         try
         {
             var mainForm = provider.GetRequiredService<MainForm>();
+            mainForm.Shown += (_, _) => mainForm.OnLauncherShown(UpdateInstaller.ConfirmStartup(args));
             Application.Run(mainForm);
         }
         finally

@@ -12,6 +12,7 @@
 
 ## Features
 
+- **Optional launcher updates**: Published launchers check GitHub Releases for a newer version on startup (stable only by default). Choose **Update Now** to download, verify SHA-256, replace the launcher and restart, or **Not Now** to skip this launch. Use **Options → Settings → Updates** to disable automatic checks or check manually. Close Terraria before installing and keep the launcher in a writable folder outside the game directory. The checksum detects corruption; it is not an independent publisher signature.
 - **Non-Destructive Runtime Host**: Never patches or overwrites `Terraria.exe` or any game files. Hosts Terraria inside a child `AppDomain` pointing at your Terraria directory so assets, native libraries, and Steamworks (`SteamAppId=105600`) work natively.
 - **Smooth High-FPS Interpolation at 60 TPS**:
   - Leaves Terraria's native `FrameSkipMode.Off` 60 Hz accumulator and VSync untouched so physics, AI, and multiplayer should remain 100% vanilla.
@@ -22,6 +23,9 @@
   - Guarded `PostDraw` restore ensures mid-draw teleports (pylons, Potion of Return, respawn button) are never reverted.
 - **15 Hz Lighting Cadence** (*Color* lighting mode): Transpiles the per-frame `Lighting.LightTiles` call in `Main.DoDraw` so lighting updates and cached world-layer redraws run at the vanilla 15 relights/sec rate instead of scaling linearly with FPS.
 - **High-FPS Cursor Tracking**: Refreshes hardware mouse coordinates before `DoUpdate` so the cursor remains responsive between logic ticks.
+- **Frame Profiler**: Captures focused gameplay timings, the eight worst slow draws per reporting window, and tile redraw context. Excludes menu, background and transition windows. See the [capture workflow and tile redraw investigation](docs/profiling.md).
+- **Experimental Color Tile Scratch Reuse**: Optional reuse of per-tile draw data and color arrays to reduce temporary allocations during tile target rebuilds. Off by default; includes separate solid/nonsolid and batch flush timings for [before/after captures](docs/profiling.md#color-tile-stages-and-scratch-reuse-trial).
+- **Experimental Nine-Slice Tile Batching**: Prepares and queues nine solid tile slices together while retaining their individual lighting, rectangles and draw order. Off by default; see the [validation and comparison workflow](docs/nine-slice-batching.md).
 - **Live FPS Control & Telemetry**:
   - Adjust FPS target (30–1000 FPS or Uncapped) and quick presets (60 / 120 / 144 / 165 / 240) live while playing over a named pipe.
   - Real-time `FPS | TPS` readout in both the main window and system tray tooltip.
@@ -96,6 +100,8 @@ To stamp a release version (used by the release workflow):
 
 ```cmd
 Build.cmd 1.2.3 1.2.3.0
+rem Or build a trial instead (same output path):
+Build.cmd 1.2.3-experimental.1 1.2.3.0
 ```
 
 For a normal solution build and unit tests without publishing:
@@ -105,14 +111,24 @@ dotnet build terraria-fps-unlocker.sln -c Release
 dotnet test terraria-fps-unlocker.sln -c Release
 ```
 
-CI runs build + tests on pushes to `main` and on pull requests (`.github/workflows/ci.yml`); tagged releases (`vX.Y.Z`) run tests, invoke `Build.cmd`, generate a SHA-256 checksum, and publish the GitHub release.
+CI tests stable and experimental builds on pushes to `main` and `dev` and on pull requests (`.github/workflows/ci.yml`); tagged releases (`vX.Y.Z`) run tests, invoke `Build.cmd`, generate a SHA-256 checksum, and publish the GitHub release.
+
+### Release channels
+
+Use **Options → Settings → Updates** to select a channel. Saving a change checks the new feed but does not install anything without confirmation.
+
+- **Stable** checks the latest stable GitHub release. The runtime excludes the scratch-reuse and nine-slice renderer patches. The frame profiler remains available under **Terraria Engine**.
+- **Experimental + stable** checks stable releases and numbered experimental prereleases. A final release supersedes experiments with the same base version. Only experimental binaries show **Settings → Experimental**, with both rendering options off by default. Reset them there and click **Save** to disable both.
+- **Return to Stable**: select Stable and save, or use **Check for Updates** if already on that channel. An experimental build can offer an older stable version only during a manual check. Confirm **Return to Stable** to install it. Startup checks never downgrade.
+
+The installed binary determines the profile, not the selected feed. The first experimental run seeds `fps_config.experimental.json` from `fps_config.json` with trial features reset. After that the profiles are independent. `update-channel.txt` stores the shared feed choice. All three files live under `%LocalAppData%\TerrariaFpsUnlocker`.
 
 ### Versioning and releases
 
-Versions follow [Semantic Versioning](https://semver.org/) and default to `<Version>` in `Directory.Build.props` (currently `1.1.1`). Bump that value before tagging a release; the Release workflow validates that the tag's base version matches it.
+Versions follow [Semantic Versioning](https://semver.org/) and default to `<Version>` in `Directory.Build.props` (currently `1.2.0`). Bump that value before tagging a release; the Release workflow validates that the tag's base version matches it.
 
-1. Merge the release changes to `main`.
-2. Tag `vMAJOR.MINOR.PATCH` (or `vMAJOR.MINOR.PATCH-rc.1` for a prerelease) and push the tag.
+1. For a trial, tag `vMAJOR.MINOR.PATCH-experimental.N` on `dev` (for example, `v1.3.0-experimental.1`). Use a base version newer than the current stable release. Only positive, unpadded revision numbers up to nine digits are accepted.
+2. For stable, merge validated changes to `main` and tag `vMAJOR.MINOR.PATCH`. Push the selected tag. The numbered suffix enables `EXPERIMENTAL` in both projects; a normal build excludes the trial hooks.
 3. The Release workflow runs the tests, builds `unlockfps_terraria.exe` and the embedded stub with the tag's version, writes `SHA256SUMS.txt`, and publishes the GitHub Release (prerelease tags are marked as prereleases).
 
 ---
