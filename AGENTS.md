@@ -6,6 +6,10 @@ Guidance for coding agents working in `terraria-fps-unlocker`.
 
 Only use `bash` for shell commands and scripts (do not use PowerShell syntax or `.ps1` scripts unless explicitly requested).
 
+## Release Notes & Changelogs
+
+Write release notes and changelogs in plain, easy-to-read language for Terraria players. Avoid heavy graphics/engine jargon (such as `RenderTarget2D`, `PEReader`, `transpiler`, `SpriteBatch`, or `IL`) and focus on what players actually feel in-game (smoother movement, faster biomes/boss fights, simpler toggles).
+
 ## Feature Branches
 
 Create a dedicated `feature/<name>` branch for each feature. Keep unrelated changes out of the feature branch. Merge it into `main` only after the relevant tests pass and the feature has been verified to work as intended.

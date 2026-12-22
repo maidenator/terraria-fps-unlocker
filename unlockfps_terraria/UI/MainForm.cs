@@ -21,9 +21,7 @@ internal sealed class MainForm : Form
     private readonly MenuStrip _menuStrip;
     private readonly NumericUpDown _nudFps;
     private readonly CheckBox _chkUncapped;
-#if EXPERIMENTAL
     private readonly CheckBox _chkVSync;
-#endif
     private readonly CheckBox _chkPerfTweaks;
     private readonly CheckBox _chkDxvk;
     private readonly ToolTip _toolTip;
@@ -123,7 +121,6 @@ internal sealed class MainForm : Form
         _toolTip = new ToolTip();
         FormClosed += (_, _) => _toolTip.Dispose();
 
-#if EXPERIMENTAL
         _chkVSync = new CheckBox
         {
             Text = "VSync",
@@ -136,7 +133,6 @@ internal sealed class MainForm : Form
         _toolTip.SetToolTip(
             _chkVSync,
             "Sync frames to your monitor's refresh rate. Turn off to render above refresh rate (restart Terraria to apply).");
-#endif
 
         y += 32;
 
@@ -386,9 +382,7 @@ internal sealed class MainForm : Form
             _chkUncapped.Checked = cfg.UncappedFps;
             _nudFps.Enabled = !cfg.UncappedFps;
             _tbFps.Enabled = !cfg.UncappedFps;
-#if EXPERIMENTAL
             _chkVSync.Checked = !cfg.DisableVSync;
-#endif
             _chkPerfTweaks.Checked = cfg.EnableRtStagger && cfg.RtSliceCount > 0 && cfg.EnableGpuLighting;
             _chkDxvk.Checked = cfg.EnableDxvk;
             _chkDxvk.Visible = !GpuDetector.IsNvidiaGpu() || cfg.EnableDxvk;
@@ -442,14 +436,12 @@ internal sealed class MainForm : Form
         _configService.Update(c => c.UncappedFps = uncapped);
     }
 
-#if EXPERIMENTAL
     private void OnVSyncChanged(object? sender, EventArgs e)
     {
         if (_suppressUiEvents) return;
         bool disableVSync = !_chkVSync.Checked;
         _configService.Update(c => c.DisableVSync = disableVSync);
     }
-#endif
 
     private void OnPerfTweaksChanged(object? sender, EventArgs e)
     {

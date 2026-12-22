@@ -484,9 +484,7 @@ public sealed class ProcessService : IDisposable
             "--interp-ent", cfg.InterpolateEntities ? "1" : "0",
             "--interp-gore", cfg.InterpolateGore ? "1" : "0",
             "--frameskip-off", cfg.ForceFrameSkipOff ? "1" : "0",
-#if EXPERIMENTAL
             "--disable-vsync", cfg.DisableVSync ? "1" : "0",
-#endif
             "--profiler", cfg.EnableProfiler ? "1" : "0",
             "--tile-scratch", cfg.EnableTileScratch ? "1" : "0",
             "--nine-slice-batch", cfg.EnableNineSliceBatch ? "1" : "0",

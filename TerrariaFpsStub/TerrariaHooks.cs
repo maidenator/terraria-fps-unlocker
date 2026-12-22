@@ -145,9 +145,7 @@ namespace TerrariaFpsStub
                 // after Program.SavePath, Terraria.Main..cctor(), GraphicsDevice creation, and
                 // Main.Initialize() have all completed.
                 Type xnaGameType = FindXnaGameType(terrariaAssembly);
-#if EXPERIMENTAL
                 if (settings.DisableVSync) VSyncHooks.Install(_harmony, xnaGameType, settings);
-#endif
                 const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
                 MethodInfo bootstrapMethod = xnaGameType?.GetMethod("BeginRun", InstanceAny, null, Type.EmptyTypes, null)
                                              ?? xnaGameType?.GetMethod("Run", InstanceAny, null, Type.EmptyTypes, null)
@@ -246,9 +244,7 @@ namespace TerrariaFpsStub
                 _interpolation.Bind(mainType);
 
                 var warnings = new List<string>();
-#if EXPERIMENTAL
                 if (_settings.DisableVSync && !VSyncHooks.Applied) warnings.Add("VSync override unavailable");
-#endif
                 if (!_versionSupported)
                     warnings.Add($"untested Terraria version {_detectedGameVersion}");
 
