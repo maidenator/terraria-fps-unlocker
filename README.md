@@ -12,7 +12,7 @@
 
 ## Features
 
-- **Optional launcher updates**: Published launchers check GitHub Releases for a newer version on startup (stable only by default). Choose **Update Now** to download, verify SHA-256, replace the launcher and restart, or **Not Now** to skip this launch. Use **Options → Settings → Updates** to disable automatic checks or check manually. Close Terraria before installing and keep the launcher in a writable folder outside the game directory. The checksum detects corruption; it is not an independent publisher signature.
+
 - **Non-Destructive Runtime Host**: Never patches or overwrites `Terraria.exe` or any game files. Hosts Terraria inside a child `AppDomain` pointing at your Terraria directory so assets, native libraries, and Steamworks (`SteamAppId=105600`) work natively.
 - **Smooth High-FPS Interpolation at 60 TPS**:
   - Leaves Terraria's native `FrameSkipMode.Off` 60 Hz accumulator and VSync untouched so physics, AI, and multiplayer should remain 100% vanilla.
@@ -25,6 +25,7 @@
 - **High-FPS Cursor Tracking**: Refreshes hardware mouse coordinates before `DoUpdate` so the cursor remains responsive between logic ticks.
 - **Frame Profiler**: Captures focused gameplay timings, the eight worst slow draws per reporting window, and tile redraw context. Excludes menu, background and transition windows. See the [capture workflow and tile redraw investigation](docs/profiling.md).
 - **Experimental Color Tile Scratch Reuse**: Optional reuse of per-tile draw data and color arrays to reduce temporary allocations during tile target rebuilds. Off by default; includes separate solid/nonsolid and batch flush timings for [before/after captures](docs/profiling.md#color-tile-stages-and-scratch-reuse-trial).
+- **Optional launcher updates**: Published launchers check GitHub Releases for a newer version on startup (stable only by default). Choose **Update Now** to download, verify SHA-256, replace the launcher and restart, or **Not Now** to skip this launch. Use **Options → Settings → Updates** to disable automatic checks or check manually. Close Terraria before installing and keep the launcher in a writable folder outside the game directory. The checksum detects corruption; it is not an independent publisher signature.
 - **Experimental Nine-Slice Tile Batching**: Prepares and queues nine solid tile slices together while retaining their individual lighting, rectangles and draw order. Off by default; see the [validation and comparison workflow](docs/nine-slice-batching.md).
 - **Live FPS Control & Telemetry**:
   - Adjust FPS target (30–1000 FPS or Uncapped) and quick presets (60 / 120 / 144 / 165 / 240) live while playing over a named pipe.
