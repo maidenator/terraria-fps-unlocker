@@ -32,6 +32,7 @@
     <Compile Include="..\..\TerrariaFpsStub\FramePacer.cs" Link="Stub\FramePacer.cs" />
     <Compile Include="..\..\TerrariaFpsStub\BenchmarkStats.cs" Link="Stub\BenchmarkStats.cs" />
     <Compile Include="..\..\TerrariaFpsStub\RenderTargetScheduler.cs" Link="Stub\RenderTargetScheduler.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\NatureBatchPartitioner.cs" Link="Stub\NatureBatchPartitioner.cs" />
     <Compile Include="..\..\TerrariaFpsStub\GpuLightingMath.cs" Link="Stub\GpuLightingMath.cs" />
     <Compile Include="..\..\TerrariaFpsStub\GcLatencyController.cs" Link="Stub\GcLatencyController.cs" />
     <Compile Include="..\..\TerrariaFpsStub\FrameProfiler.cs" Link="Stub\FrameProfiler.cs" />
