@@ -1,5 +1,6 @@
 using unlockfps_terraria.Models;
 using unlockfps_terraria.Services;
+using unlockfps_terraria.Utility;
 
 namespace unlockfps_terraria.UI;
 
@@ -34,6 +35,7 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _chkForceFrameSkipOff;
     private readonly CheckBox _chkEnableProfiler;
 #if EXPERIMENTAL
+    private readonly CheckBox _chkVSync;
     private readonly CheckBox _chkTileScratch;
     private readonly CheckBox _chkNineSliceBatch;
 #endif
@@ -122,7 +124,9 @@ public sealed class SettingsForm : Form
 
         var lblDisplayNote = new Label
         {
-            Text = "Note: Terraria's native VSync is left untouched so it matches your monitor refresh rate cleanly without resetting graphics targets.",
+            Text = AppVersion.Experimental
+                ? "VSync is configured under Terraria Engine. Changes take effect the next time Terraria starts."
+                : "Terraria's native VSync is left untouched and may limit FPS to your monitor's refresh rate.",
             Location = new Point(12, 186),
             Size = new Size(404, 42),
             ForeColor = SystemColors.GrayText
@@ -142,19 +146,27 @@ public sealed class SettingsForm : Form
         _chkForceFrameSkipOff = new CheckBox { Text = "Force Frame Skip OFF (required for >60 FPS rendering)", Location = new Point(12, 112), AutoSize = true };
         _chkEnableProfiler = new CheckBox { Text = "Enable Frame Profiler (enable before launch; logs && CSV)", Location = new Point(12, 140), AutoSize = true };
 #if EXPERIMENTAL
+        _chkVSync = new CheckBox { Text = "VSync (sync to monitor refresh rate; restart Terraria)", Location = new Point(12, 168), AutoSize = true };
+        tabEngine.Controls.Add(_chkVSync);
         var trials = new TabPage("Experimental");
         var warning = new Label { Text = "These rendering options may cause glitches or lower performance. Both are off by default.", Location = new(12, 16), Size = new(398, 44) };
         _chkTileScratch = new CheckBox { Text = "Reuse tile drawing scratch (Color)", Location = new Point(12, 70), AutoSize = true };
         _chkNineSliceBatch = new CheckBox { Text = "Batch nine-slice tiles (Color)", Location = new Point(12, 102), AutoSize = true };
 
         var reset = new Button { Text = "Reset Experimental Settings", Location = new(12, 150), Size = new(198, 30) };
-        reset.Click += (_, _) => _chkTileScratch.Checked = _chkNineSliceBatch.Checked = false;
+        reset.Click += (_, _) =>
+        {
+            _chkTileScratch.Checked = _chkNineSliceBatch.Checked = false;
+            _chkVSync.Checked = true;
+        };
         trials.Controls.AddRange([warning, _chkTileScratch, _chkNineSliceBatch, reset]);
 #endif
         var lblNote = new Label
         {
-            Text = "Interpolation keeps Terraria's 60 TPS logic and native VSync. Color lighting runs at a 15 Hz cadence. Game files are never modified.",
-            Location = new Point(12, 184),
+            Text = AppVersion.Experimental
+                ? "Turn off VSync and select Uncapped to render above the refresh rate. This may cause screen tearing and higher GPU usage."
+                : "Interpolation keeps Terraria's 60 TPS logic and native VSync. Color lighting runs at a 15 Hz cadence. Game files are never modified.",
+            Location = new Point(12, AppVersion.Experimental ? 202 : 184),
             Size = new Size(404, 72),
             ForeColor = SystemColors.GrayText
         };
@@ -228,6 +240,7 @@ public sealed class SettingsForm : Form
         _chkForceFrameSkipOff.Checked = cfg.ForceFrameSkipOff;
         _chkEnableProfiler.Checked = cfg.EnableProfiler;
 #if EXPERIMENTAL
+        _chkVSync.Checked = !cfg.DisableVSync;
         _chkTileScratch.Checked = cfg.EnableTileScratch;
         _chkNineSliceBatch.Checked = cfg.EnableNineSliceBatch;
 #endif
@@ -330,6 +343,7 @@ public sealed class SettingsForm : Form
             cfg.ForceFrameSkipOff = _chkForceFrameSkipOff.Checked;
             cfg.EnableProfiler = _chkEnableProfiler.Checked;
 #if EXPERIMENTAL
+            cfg.DisableVSync = !_chkVSync.Checked;
             cfg.EnableTileScratch = _chkTileScratch.Checked;
             cfg.EnableNineSliceBatch = _chkNineSliceBatch.Checked;
 #endif

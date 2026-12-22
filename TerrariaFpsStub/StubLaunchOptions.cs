@@ -17,6 +17,7 @@ namespace TerrariaFpsStub
         public bool InterpolateEntities = true;
         public bool InterpolateGore = true;
         public bool ForceFrameSkipOff = true;
+        public bool DisableVSync;
         public bool EnableProfiler = false;
         public bool EnableTileScratch = false;
         public bool EnableNineSliceBatch = false;
@@ -84,6 +85,10 @@ namespace TerrariaFpsStub
                         break;
                     case "--frameskip-off":
                         opts.ForceFrameSkipOff = v == "1";
+                        i++;
+                        break;
+                    case "--disable-vsync":
+                        opts.DisableVSync = v == "1";
                         i++;
                         break;
                     case "--profiler":

@@ -31,6 +31,7 @@ public sealed class Config
     public bool ForceFrameSkipOff { get; set; } = true;
     public bool EnableProfiler { get; set; } = false;
     public bool EnableTileScratch { get; set; } = false;
+    public bool DisableVSync { get; set; }
     public bool EnableNineSliceBatch { get; set; } = false;
 
     public string AdditionalCommandLine { get; set; } = string.Empty;

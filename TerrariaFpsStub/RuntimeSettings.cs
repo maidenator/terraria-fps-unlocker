@@ -109,6 +109,7 @@ namespace TerrariaFpsStub
         public volatile bool ForceFrameSkipOff = true;
         public volatile bool EnableProfiler = false;
         public volatile bool EnableTileScratch = false;
+        public bool DisableVSync = false; // Launch only, before XNA creates the device.
         public volatile bool EnableNineSliceBatch = false;
 
         // Live runtime telemetry updated by the game loop

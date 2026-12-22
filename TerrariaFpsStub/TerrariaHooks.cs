@@ -9,7 +9,7 @@ namespace TerrariaFpsStub
 {
     /// <summary>
     /// Runtime Harmony hooks modeled after Yukurotei/TerrariaHighFPS:
-    /// - Leaves Terraria's built-in FrameSkipMode.Off 60 Hz accumulator and VSync completely untouched.
+    /// - Leaves Terraria's built-in FrameSkipMode.Off 60 Hz accumulator untouched.
     /// - Hooks Main.DoDraw (PreDraw/PostDraw) using Main.GameUpdateCount + Main.UpdateTimeAccumulator.
     /// - Hooks Main.Update (Prefix) only to refresh hardware mouse coords on skipped frames.
     /// - Transpiles Main.DoDraw's per-frame Lighting.LightTiles call for 15 Hz lighting cadence
@@ -141,6 +141,9 @@ namespace TerrariaFpsStub
                 // after Program.SavePath, Terraria.Main..cctor(), GraphicsDevice creation, and
                 // Main.Initialize() have all completed.
                 Type xnaGameType = FindXnaGameType(terrariaAssembly);
+#if EXPERIMENTAL
+                if (settings.DisableVSync) VSyncHooks.Install(_harmony, xnaGameType, settings);
+#endif
                 const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
                 MethodInfo bootstrapMethod = xnaGameType?.GetMethod("BeginRun", InstanceAny, null, Type.EmptyTypes, null)
                                              ?? xnaGameType?.GetMethod("Run", InstanceAny, null, Type.EmptyTypes, null)
@@ -239,6 +242,9 @@ namespace TerrariaFpsStub
                 _interpolation.Bind(mainType);
 
                 var warnings = new List<string>();
+#if EXPERIMENTAL
+                if (_settings.DisableVSync && !VSyncHooks.Applied) warnings.Add("VSync override unavailable");
+#endif
                 if (!_versionSupported)
                     warnings.Add($"untested Terraria version {_detectedGameVersion}");
 

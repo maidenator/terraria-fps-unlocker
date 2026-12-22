@@ -73,6 +73,7 @@ namespace TerrariaFpsStub
                     options.InterpolateEntities,
                     options.InterpolateGore,
                     options.ForceFrameSkipOff,
+                    options.DisableVSync,
                     options.EnableProfiler,
                     options.EnableTileScratch,
                     options.EnableNineSliceBatch);
@@ -199,6 +200,7 @@ namespace TerrariaFpsStub
             bool interpolateEntities,
             bool interpolateGore,
             bool forceFrameSkipOff,
+            bool disableVSync,
             bool enableProfiler,
             bool enableTileScratch,
             bool enableNineSliceBatch)
@@ -252,6 +254,7 @@ namespace TerrariaFpsStub
                 InterpolateEntities = interpolateEntities,
                 InterpolateGore = interpolateGore,
                 ForceFrameSkipOff = forceFrameSkipOff,
+                DisableVSync = disableVSync,
                 EnableProfiler = enableProfiler,
                 EnableTileScratch = enableTileScratch,
                 EnableNineSliceBatch = enableNineSliceBatch

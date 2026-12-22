@@ -15,7 +15,7 @@
 - **Optional launcher updates**: Published launchers check GitHub Releases for a newer version on startup (stable only by default). Choose **Update Now** to download, verify SHA-256, replace the launcher and restart, or **Not Now** to skip this launch. Use **Options → Settings → Updates** to disable automatic checks or check manually. Close Terraria before installing and keep the launcher in a writable folder outside the game directory. The checksum detects corruption; it is not an independent publisher signature.
 - **Non-Destructive Runtime Host**: Never patches or overwrites `Terraria.exe` or any game files. Hosts Terraria inside a child `AppDomain` pointing at your Terraria directory so assets, native libraries, and Steamworks (`SteamAppId=105600`) work natively.
 - **Smooth High-FPS Interpolation at 60 TPS**:
-  - Leaves Terraria's native `FrameSkipMode.Off` 60 Hz accumulator and VSync untouched so physics, AI, and multiplayer should remain 100% vanilla.
+  - Leaves Terraria's native `FrameSkipMode.Off` 60 Hz accumulator untouched so physics, AI, and multiplayer should remain 100% vanilla.
   - Interpolates **`Player`** (`position`, `gfxOffY`, weapon swing `itemLocation` / `itemRotation`), **`NPC`** (`position`, `rotation`, `gfxOffY`), **`Projectile`** (`position`, `rotation`, `gfxOffY`), **`WorldItem`** (`position`), **`Gore`** (`position`, `rotation`), and **`Dust`** (`position`, `rotation`).
   - Samples real tick positions via `Main.GameUpdateCount` with angle wrapping, `300px` teleport guards, and `gfxOffY` stair/slope smoothing.
   - Interpolates the camera pan (`Main.CurrentPan`), so scope zoom (holding right-click with the Sniper Rifle, Sniper Scope, Recon Scope or Rifle Scope) moves smoothly above 60 FPS.
@@ -62,7 +62,9 @@
 4. Pick your target FPS (or **Uncapped**).
 5. Click **Start Game**.
 
-> **Tip:** Set Terraria's in-game **Lighting** option to **Color** to benefit from the 15 Hz lighting cadence for maximum FPS above 60, and keep **Frame Skip** set to **Off**. Since Terraria's native VSync is preserved, frame rate naturally tops out at your monitor's refresh rate (e.g., 144 / 165 / 180 Hz).
+> **Tip:** Set Terraria's in-game **Lighting** option to **Color** to benefit from the 15 Hz lighting cadence for maximum FPS above 60, and keep **Frame Skip** set to **Off**. **Uncapped** removes the launcher limit, but native VSync can still limit rendering to the monitor refresh rate.
+
+**Experimental only:** To render above the refresh rate, uncheck **Settings → Terraria Engine → VSync**, save, and restart Terraria. Select **Uncapped** for no software limit, or choose a fixed FPS target. VSync is on by default. Disabling it may cause tearing and higher GPU usage. Driver overrides and background power saving can still limit FPS. To verify in a world, check `Diag:` lines in `stub.log` for `fps` and `tps` (about 60 during normal gameplay).
 
 ---
 

@@ -20,7 +20,7 @@ public class ProcessServiceTests
         Assert.Contains("GroupedDrawHooks",types);
         bool experimental = unlockfps_terraria.Utility.AppVersion.Display.Contains("-experimental.");
         Assert.Equal(experimental, unlockfps_terraria.Utility.AppVersion.Experimental);
-        foreach (string name in new[] { "TileDrawScratchHooks", "TileDrawScratchPool", "NineSliceBatchHooks", "NineSliceEmitter", "NineSliceGeometry" })
+        foreach (string name in new[] { "TileDrawScratchHooks", "TileDrawScratchPool", "NineSliceBatchHooks", "NineSliceEmitter", "NineSliceGeometry", "VSyncHooks" })
             Assert.Equal(experimental, types.Contains(name));
         Assert.NotEqual(Guid.Empty,metadata.GetGuid(metadata.GetModuleDefinition().Mvid));
         Assert.Equal(Machine.I386,pe.PEHeaders.CoffHeader.Machine);
@@ -94,6 +94,21 @@ public class ProcessServiceTests
         int separator = args.IndexOf("--");
         Assert.True(separator > 0);
         Assert.Equal(new[] { "-skipintro", "my arg" }, args.Skip(separator + 1).ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VSyncOverride_IsExperimentalAndIndependentOfCap(bool uncapped)
+    {
+        var cfg = new Config { FPSTarget = 240, UncappedFps = uncapped };
+        var defaults = ProcessService.BuildStubArgumentList(cfg, "pipe");
+        Assert.False(TerrariaFpsStub.StubLaunchOptions.Parse(defaults.ToArray()).DisableVSync);
+        cfg.DisableVSync = true;
+        var args = ProcessService.BuildStubArgumentList(cfg, "pipe");
+        var options = TerrariaFpsStub.StubLaunchOptions.Parse(args.ToArray());
+        Assert.Equal(unlockfps_terraria.Utility.AppVersion.Experimental, options.DisableVSync);
+        Assert.Equal(uncapped ? 0 : 240, options.TargetFps);
     }
 
     [Fact]
