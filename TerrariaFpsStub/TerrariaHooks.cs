@@ -330,6 +330,7 @@ namespace TerrariaFpsStub
                     EntityCullingHooks.Install(_harmony, _terrariaAssembly);
                     WaterOptimizationHooks.Install(_harmony, _terrariaAssembly);
                     NatureBatchHooks.Install(_harmony, _terrariaAssembly);
+                    ScreenPassOptimizationHooks.Install(_harmony, _terrariaAssembly);
                 }
                 if (_settings.Bench != null && _settings.Bench.Enabled)
                 {
