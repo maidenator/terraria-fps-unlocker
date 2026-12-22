@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 using unlockfps_terraria.Models;
@@ -86,24 +87,16 @@ public sealed class ProcessService : IDisposable
             return (false, "Terraria is already running. Please close the existing Terraria window first so the unlocker can launch it cleanly.");
         }
 
-        string stubExePath;
+        ProcessStartInfo psi;
         try
         {
-            stubExePath = ExtractEmbeddedStubFiles();
+            psi = PrepareRuntime(cfg, Path.GetDirectoryName(_configService.ConfigPath)!);
         }
         catch (Exception ex)
         {
-            return (false, $"Failed to extract runtime stub: {ex.Message}");
+            return (false, $"Failed to prepare runtime: {ex.Message}");
         }
 
-        string gameDir = Path.GetDirectoryName(cfg.GamePath) ?? AppContext.BaseDirectory;
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = stubExePath,
-            WorkingDirectory = gameDir,
-            UseShellExecute = false
-        };
         foreach (string arg in BuildStubArgumentList(cfg, _ipcService.PipeName))
         {
             psi.ArgumentList.Add(arg);
@@ -336,15 +329,37 @@ public sealed class ProcessService : IDisposable
         }
     }
 
-    private static string ExtractEmbeddedStubFiles()
+    internal static ProcessStartInfo PrepareRuntime(Config cfg, string dataDir)
     {
         string version = AppVersion.Display;
         byte[] stub = ReadRuntimeResource(StubExeResourceName);
         byte[] harmony = ReadRuntimeResource(HarmonyDllResourceName);
-        string runtimeBase = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TerrariaFpsUnlocker", "runtime");
-        string runtimeDir = Path.Combine(runtimeBase, version, GetRuntimeBuildId(stub, harmony));
-        Directory.CreateDirectory(runtimeDir);
+        string runtimeDir = Path.Combine(dataDir, "runtime", version, GetRuntimeBuildId(stub, harmony));
+        var psi = new ProcessStartInfo
+        {
+            WorkingDirectory = Path.GetDirectoryName(cfg.GamePath) ?? AppContext.BaseDirectory,
+            UseShellExecute = false
+        };
+
+        // Windows searches the host executable directory before the game directory.
+        // Keep the proxy out of the default host directory even after a crash.
+        if (cfg.EnableDxvk)
+        {
+            string sourceDir = Path.Combine(dataDir, "dxvk");
+            Directory.CreateDirectory(sourceDir);
+            string source = Path.Combine(sourceDir, "d3d9.dll");
+            byte[] dll = ReadDxvk(source);
+            runtimeDir = Path.Combine(runtimeDir, "dxvk");
+            Directory.CreateDirectory(runtimeDir);
+            ExtractResourceToFile(dll, Path.Combine(runtimeDir, "d3d9.dll"));
+            psi.Environment["DXVK_LOG_PATH"] = sourceDir;
+            psi.Environment["DXVK_STATE_CACHE_PATH"] = sourceDir;
+            psi.Environment["DXVK_SHADER_CACHE_PATH"] = sourceDir;
+        }
+        else
+        {
+            Directory.CreateDirectory(runtimeDir);
+        }
 
         string stubExePath = Path.Combine(runtimeDir, "TerrariaFpsStub.exe");
         string harmonyDllPath = Path.Combine(runtimeDir, "0Harmony.dll");
@@ -352,7 +367,53 @@ public sealed class ProcessService : IDisposable
         ExtractResourceToFile(stub, stubExePath);
         ExtractResourceToFile(harmony, harmonyDllPath);
 
-        return stubExePath;
+        psi.FileName = stubExePath;
+        return psi;
+    }
+
+    private static byte[] ReadDxvk(string source)
+    {
+        const string help = "Use the official DXVK x32/d3d9.dll or turn off DXVK in Settings.";
+        if (!File.Exists(source))
+            throw new FileNotFoundException($"Missing '{source}'. {help}");
+
+        byte[] dll = File.ReadAllBytes(source);
+        try
+        {
+            using var image = new PEReader(new MemoryStream(dll, writable: false));
+            var headers = image.PEHeaders;
+            if (headers.IsDll && headers.CoffHeader.Machine == Machine.I386 &&
+                headers.PEHeader is { Magic: PEMagic.PE32, ExportTableDirectory.Size: >= 40 } &&
+                headers.CorHeader == null && ExportsDirect3DCreate9(image))
+                return dll;
+        }
+        catch (BadImageFormatException) { }
+        throw new InvalidDataException($"'{source}' is not a valid 32-bit Direct3D 9 DLL. {help}");
+    }
+
+    // Inspect export names without loading third-party native code in the launcher.
+    private static bool ExportsDirect3DCreate9(PEReader image)
+    {
+        int rva = image.PEHeaders.PEHeader!.ExportTableDirectory.RelativeVirtualAddress;
+        if (rva <= 0) return false;
+        var exports = image.GetSectionData(rva).GetReader();
+        if (exports.Length < 40) return false;
+        exports.Offset = 24; // IMAGE_EXPORT_DIRECTORY.NumberOfNames
+        int count = exports.ReadInt32();
+        exports.ReadInt32(); // AddressOfFunctions
+        int namesRva = exports.ReadInt32();
+        if (namesRva <= 0) return false;
+        var names = image.GetSectionData(namesRva).GetReader();
+        if (count > names.Length / sizeof(int)) return false;
+        const string entry = "Direct3DCreate9\0";
+        for (int i = 0; i < count; i++)
+        {
+            int nameRva = names.ReadInt32();
+            if (nameRva <= 0) return false;
+            var name = image.GetSectionData(nameRva).GetReader();
+            if (name.Length >= entry.Length && name.ReadUTF8(entry.Length) == entry) return true;
+        }
+        return false;
     }
 
     internal static string GetRuntimeBuildId(byte[] stub, byte[] harmony)
@@ -423,9 +484,15 @@ public sealed class ProcessService : IDisposable
             "--interp-ent", cfg.InterpolateEntities ? "1" : "0",
             "--interp-gore", cfg.InterpolateGore ? "1" : "0",
             "--frameskip-off", cfg.ForceFrameSkipOff ? "1" : "0",
+#if EXPERIMENTAL
+            "--disable-vsync", cfg.DisableVSync ? "1" : "0",
+#endif
             "--profiler", cfg.EnableProfiler ? "1" : "0",
             "--tile-scratch", cfg.EnableTileScratch ? "1" : "0",
-            "--nine-slice-batch", cfg.EnableNineSliceBatch ? "1" : "0"
+            "--nine-slice-batch", cfg.EnableNineSliceBatch ? "1" : "0",
+            "--rt-stagger", cfg.EnableRtStagger ? "1" : "0",
+            "--rt-slice", cfg.RtSliceCount.ToString(CultureInfo.InvariantCulture),
+            "--gpu-light", cfg.EnableGpuLighting ? "1" : "0"
         };
 
         if (!string.IsNullOrWhiteSpace(cfg.AdditionalCommandLine))

@@ -31,7 +31,12 @@ public sealed class Config
     public bool ForceFrameSkipOff { get; set; } = true;
     public bool EnableProfiler { get; set; } = false;
     public bool EnableTileScratch { get; set; } = false;
+    public bool DisableVSync { get; set; }
     public bool EnableNineSliceBatch { get; set; } = false;
+    public bool EnableRtStagger { get; set; } = true;
+    public int RtSliceCount { get; set; } = 0;
+    public bool EnableGpuLighting { get; set; } = false;
+    public bool EnableDxvk { get; set; } = false;
 
     public string AdditionalCommandLine { get; set; } = string.Empty;
 
@@ -47,6 +52,7 @@ public sealed class Config
         CustomResX = Math.Clamp(CustomResX, 800, 7680);
         CustomResY = Math.Clamp(CustomResY, 600, 4320);
         MonitorNum = Math.Max(1, MonitorNum);
+        RtSliceCount = Math.Clamp(RtSliceCount, 0, 16);
         GamePath ??= string.Empty;
         AdditionalCommandLine ??= string.Empty;
     }

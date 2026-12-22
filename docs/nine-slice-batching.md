@@ -1,6 +1,6 @@
 # Nine-slice tile batching trial
 
-The optional **Batch nine-slice tiles (Color)** setting prepares
+The optional **Batch nine-slice tiles (Color lighting)** setting prepares
 and queues the nine high-quality tile slices together. It defaults to off and
 can be changed live in experimental builds under Settings > Experimental. It applies only to solid
 Color tile-target draws on the reviewed Terraria 1.4.6.2 implementation.

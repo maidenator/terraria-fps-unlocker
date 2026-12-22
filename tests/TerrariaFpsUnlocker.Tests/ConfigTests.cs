@@ -18,6 +18,9 @@ public class ConfigTests
         Assert.False(cfg.EnableProfiler);
         Assert.False(cfg.EnableTileScratch);
         Assert.False(cfg.EnableNineSliceBatch);
+        Assert.True(cfg.EnableRtStagger);
+        Assert.Equal(0, cfg.RtSliceCount);
+        Assert.False(cfg.EnableGpuLighting);
     }
 
     [Fact]
@@ -40,6 +43,7 @@ public class ConfigTests
             CustomResX = 1,
             CustomResY = 99999,
             MonitorNum = -3,
+            RtSliceCount = 99,
             GamePath = null!,
             AdditionalCommandLine = null!
         };
@@ -52,8 +56,13 @@ public class ConfigTests
         Assert.Equal(800, cfg.CustomResX);
         Assert.Equal(4320, cfg.CustomResY);
         Assert.Equal(1, cfg.MonitorNum);
+        Assert.Equal(16, cfg.RtSliceCount);
         Assert.Equal(string.Empty, cfg.GamePath);
         Assert.Equal(string.Empty, cfg.AdditionalCommandLine);
+
+        cfg.RtSliceCount = -5;
+        cfg.Sanitize();
+        Assert.Equal(0, cfg.RtSliceCount);
     }
 
     [Fact]

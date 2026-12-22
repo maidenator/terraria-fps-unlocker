@@ -19,7 +19,10 @@ public class IpcProtocolTests
             FrameSkipOff = true,
             EnableProfiler = true,
             EnableTileScratch = true,
-            EnableNineSliceBatch = true
+            EnableNineSliceBatch = true,
+            EnableRtStagger = false,
+            RtSliceCount = 4,
+            EnableGpuLighting = true
         });
 
         var values = new Dictionary<string, string>();
@@ -37,6 +40,9 @@ public class IpcProtocolTests
         Assert.Equal("1", values["profiler"]);
         Assert.Equal("1", values["tile_scratch"]);
         Assert.Equal("1", values["nine_slice_batch"]);
+        Assert.Equal("0", values["rt_stagger"]);
+        Assert.Equal("4", values["rt_slice"]);
+        Assert.Equal("1", values["gpu_light"]);
     }
 
     [Theory]

@@ -70,6 +70,8 @@ jobs:
       - name: Generate SHA-256 checksum
         shell: pwsh
         run: |
+          # v1.2.0 requires this exact asset name and a single matching checksum line.
+          Copy-Item ".\out\unlockfps_terraria_${{ steps.version.outputs.tag }}.exe" .\out\unlockfps_terraria.exe
           $hash = (Get-FileHash .\out\unlockfps_terraria.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  unlockfps_terraria.exe" | Set-Content -Path .\out\SHA256SUMS.txt -Encoding ascii
           Get-Content .\out\SHA256SUMS.txt
@@ -83,6 +85,7 @@ jobs:
           prerelease: ${{ steps.version.outputs.prerelease == 'True' }}
           body_path: ${{ steps.version.outputs.notes_path }}
           files: |
+            out/unlockfps_terraria_${{ steps.version.outputs.tag }}.exe
             out/unlockfps_terraria.exe
             out/SHA256SUMS.txt
 
@@ -101,5 +104,6 @@ jobs:
           prerelease: ${{ steps.version.outputs.prerelease == 'True' }}
           generate_release_notes: true
           files: |
+            out/unlockfps_terraria_${{ steps.version.outputs.tag }}.exe
             out/unlockfps_terraria.exe
             out/SHA256SUMS.txt

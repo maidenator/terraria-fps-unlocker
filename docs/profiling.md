@@ -1,8 +1,11 @@
 # Tile redraw investigation
 
+For the current Hardmode draw-coverage trial and its capture sequence, see
+[Hardmode grouped-profiler trial](hardmode-profiler-trial.md).
+
 ## Capture a repeatable baseline
 
-Enable **Frame Profiler** under Settings → Terraria Engine and use the rebuilt
+Enable **Frame Profiler** under Settings → Performance and use the rebuilt
 launcher. Restart Terraria to load a rebuilt runtime; an already running game
 keeps the old stub. Keep resolution, zoom, lighting, FPS cap, world and route the
 same between captures.
@@ -129,7 +132,7 @@ whole loops and flush boundaries, not every tile or lighting lookup.
 Static inspection of 1.4.6.2 found `DrawSingleTile` constructing a `TileDrawInfo`
 object and a nine-element `Vector3` array for each tile. Its consuming helpers
 use the data synchronously for lighting, geometry and special-draw bookkeeping.
-In experimental builds, **Settings → Experimental → Reuse tile drawing scratch (Color)** targets
+In experimental builds, **Settings → Experimental → Reuse tile drawing scratch (Color lighting)** targets
 these two allocations. It defaults to off and can be changed live.
 
 When enabled, the runtime:

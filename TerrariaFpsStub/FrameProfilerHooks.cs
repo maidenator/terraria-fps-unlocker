@@ -60,6 +60,9 @@ namespace TerrariaFpsStub
 
             // Logic tick (60 Hz in-world)
             PatchZeroArg(harmony, mainType, "DoUpdateInWorld", InstanceAny, nameof(BeginDoUpdate), nameof(EndDoUpdate), missing);
+            InstallUpdateSubPassHooks(harmony, mainType, tileDrawingType, wallDrawingType);
+            InstallProjectileTypeProfiler(harmony, terrariaAssembly);
+            InstallTilesDrawSubPassHooks(harmony, mainType, tileDrawingType);
 
             // Lighting
             PatchByParamCount(harmony, lightingType, "LightTiles", StaticAny, 1, nameof(BeginLighting), nameof(EndLighting), missing);
@@ -183,6 +186,7 @@ namespace TerrariaFpsStub
         {
             if (_profiler == null || !_profiler.Enabled) return;
             TileRedrawReason reason = _tileContextAvailable && _renderTargetDepth > 0 ? _scheduledReason : TileRedrawReason.Unknown;
+            if (reason == 0 && RenderTargetPacerHooks.IsScheduledTileExecution) reason = TileRedrawReason.Scheduled;
             if (_tileContextAvailable && _renderTargetDepth > 0 && wasOffscreen) reason |= TileRedrawReason.Offscreen;
             if (reason == 0) reason = TileRedrawReason.Unknown;
             _profiler.RecordTileRedraw(reason);
@@ -281,7 +285,15 @@ namespace TerrariaFpsStub
 
         // Dedicated zero-allocation Prefix/Finalizer pairs per ProfilePass bucket
         private static void BeginDoUpdate() => _profiler?.Begin(ProfilePass.DoUpdateInWorld);
-        private static Exception EndDoUpdate(Exception __exception) { _profiler?.End(ProfilePass.DoUpdateInWorld); return __exception; }
+        private static Exception EndDoUpdate(Exception __exception)
+        {
+            if (_profiler != null && _profiler.Enabled)
+            {
+                _profiler.End(ProfilePass.DoUpdateInWorld);
+                FlushUpdateSubPasses();
+            }
+            return __exception;
+        }
 
         private static void BeginLighting() => _profiler?.Begin(ProfilePass.Lighting);
         private static Exception EndLighting(Exception __exception) { _profiler?.End(ProfilePass.Lighting); return __exception; }
@@ -386,5 +398,367 @@ namespace TerrariaFpsStub
 
         private static void BeginFilters() => _profiler?.Begin(ProfilePass.Filters);
         private static Exception EndFilters(Exception __exception) { _profiler?.End(ProfilePass.Filters); return __exception; }
+
+        // --- Zero-allocation DoUpdateInWorld sub-pass profiler ---
+        private const int UpdPassCount = 14;
+        private static readonly string[] UpdPassNames =
+        {
+            "Players", "NPCs", "Projs", "Dust", "Gores", "Items",
+            "SpawnNPCs", "WorldGen", "Time", "Text", "Net", "Particles",
+            "TileDraw", "WallDraw"
+        };
+        private static readonly long[] _updStart = new long[UpdPassCount];
+        private static readonly long[] _updTotal = new long[UpdPassCount];
+        private static readonly long[] _updMax = new long[UpdPassCount];
+        private static readonly int[] _updCalls = new int[UpdPassCount];
+        private static int _updTickWindow;
+        private static readonly System.Text.StringBuilder _updSb = new System.Text.StringBuilder(256);
+
+        private static void InstallUpdateSubPassHooks(Harmony harmony, Type mainType, Type tileDrawingType, Type wallDrawingType)
+        {
+            const BindingFlags InstAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            TryPatchUpd(harmony, mainType, "UpdateWorld_Players", InstAny, nameof(BeginUpd0), nameof(EndUpd0));
+            TryPatchUpd(harmony, mainType, "UpdateWorld_NPCs", InstAny, nameof(BeginUpd1), nameof(EndUpd1));
+            TryPatchUpd(harmony, mainType, "UpdateWorld_Projectiles", InstAny, nameof(BeginUpd2), nameof(EndUpd2));
+            TryPatchUpd(harmony, mainType, "UpdateWorld_Dust", InstAny, nameof(BeginUpd3), nameof(EndUpd3));
+            TryPatchUpd(harmony, mainType, "UpdateWorld_Gores", InstAny, nameof(BeginUpd4), nameof(EndUpd4));
+            TryPatchUpd(harmony, mainType, "UpdateWorld_Items", InstAny, nameof(BeginUpd5), nameof(EndUpd5));
+            TryPatchUpd(harmony, mainType, "UpdateWorld_SpawnNPCs", InstAny, nameof(BeginUpd6), nameof(EndUpd6));
+            TryPatchUpd(harmony, mainType, "UpdateWorld_WorldGenAndInvasion", InstAny, nameof(BeginUpd7), nameof(EndUpd7));
+            TryPatchUpd(harmony, mainType, "UpdateWorld_Time", InstAny, nameof(BeginUpd8), nameof(EndUpd8));
+            TryPatchUpd(harmony, mainType, "UpdateWorld_FloatingText", InstAny, nameof(BeginUpd9), nameof(EndUpd9));
+            TryPatchUpd(harmony, mainType, "UpdateWorld_ServerOrClient", InstAny, nameof(BeginUpd10), nameof(EndUpd10));
+            TryPatchUpd(harmony, mainType, "UpdateParticleSystems_World", InstAny, nameof(BeginUpd11), nameof(EndUpd11));
+            TryPatchUpd(harmony, tileDrawingType, "Update", InstAny, nameof(BeginUpd12), nameof(EndUpd12));
+            TryPatchUpd(harmony, wallDrawingType, "Update", InstAny, nameof(BeginUpd13), nameof(EndUpd13));
+        }
+
+        private static void TryPatchUpd(Harmony harmony, Type type, string name, BindingFlags flags, string pre, string fin)
+        {
+            try
+            {
+                MethodInfo m = type?.GetMethod(name, flags, null, Type.EmptyTypes, null);
+                if (m == null) return;
+                harmony.Patch(
+                    m,
+                    prefix: new HarmonyMethod(typeof(FrameProfilerHooks), pre),
+                    finalizer: new HarmonyMethod(typeof(FrameProfilerHooks), fin));
+            }
+            catch { }
+        }
+
+        private static void BeginUpd(int idx)
+        {
+            if (_profiler != null && _profiler.Enabled)
+                _updStart[idx] = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+
+        private static Exception EndUpd(int idx, Exception ex)
+        {
+            if (_profiler != null && _profiler.Enabled)
+            {
+                long start = _updStart[idx];
+                if (start != 0)
+                {
+                    long dt = System.Diagnostics.Stopwatch.GetTimestamp() - start;
+                    _updStart[idx] = 0;
+                    _updTotal[idx] += dt;
+                    if (dt > _updMax[idx]) _updMax[idx] = dt;
+                    _updCalls[idx]++;
+                }
+            }
+            return ex;
+        }
+
+        private static void FlushUpdateSubPasses()
+        {
+            if (++_updTickWindow < 180) return;
+            int ticks = _updTickWindow;
+            _updTickWindow = 0;
+
+            double ticksToMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            double totalSumMs = 0.0;
+            _updSb.Clear();
+            _updSb.Append("Prof.Update(ms/tick|max/n):");
+            for (int i = 0; i < UpdPassCount; i++)
+            {
+                int n = _updCalls[i];
+                if (n > 0)
+                {
+                    double avg = (_updTotal[i] * ticksToMs) / ticks;
+                    double max = _updMax[i] * ticksToMs;
+                    totalSumMs += avg;
+                    _updSb.Append(' ').Append(UpdPassNames[i]).Append('=')
+                          .Append(avg.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)).Append('(')
+                          .Append(max.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)).Append('/')
+                          .Append(n).Append(')');
+                }
+                _updTotal[i] = 0;
+                _updMax[i] = 0;
+                _updCalls[i] = 0;
+                _updStart[i] = 0;
+            }
+            _updSb.Append(" Sum=").Append(totalSumMs.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)).Append("ms/tick");
+            StubLogger.Info(_updSb.ToString());
+            FlushProjectileTypes(ticks, ticksToMs);
+            FlushTilesDrawSubPasses(ticksToMs);
+        }
+
+        // --- Zero-allocation TilesDraw / PostDrawTiles sub-pass profiler ---
+        private const int TdPassCount = 7;
+        private static readonly string[] TdPassNames =
+        {
+            "SolidPass", "NonSolidPass", "PostDraw", "DrawTrees", "DrawGrass", "DrawVines", "DrawMulti"
+        };
+        private static readonly long[] _tdStart = new long[TdPassCount];
+        private static readonly long[] _tdTotal = new long[TdPassCount];
+        private static readonly long[] _tdMax = new long[TdPassCount];
+        private static readonly int[] _tdCalls = new int[TdPassCount];
+
+        private static void InstallTilesDrawSubPassHooks(Harmony harmony, Type mainType, Type tdType)
+        {
+            const BindingFlags InstAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            TryPatchTd(harmony, mainType, "DoDraw_Tiles_Solid", InstAny, 0, nameof(BeginTd0), nameof(EndTd0));
+            TryPatchTd(harmony, mainType, "DoDraw_Tiles_NonSolid", InstAny, 0, nameof(BeginTd1), nameof(EndTd1));
+            TryPatchTd(harmony, tdType, "PostDrawTiles", InstAny, 1, nameof(BeginTd2), nameof(EndTd2));
+            TryPatchTd(harmony, tdType, "DrawTrees", InstAny, 0, nameof(BeginTd3), nameof(EndTd3));
+            TryPatchTd(harmony, tdType, "DrawGrass", InstAny, 0, nameof(BeginTd4), nameof(EndTd4));
+            TryPatchTd(harmony, tdType, "DrawAnyDirectionalGrass", InstAny, 0, nameof(BeginTd4), nameof(EndTd4));
+            TryPatchTd(harmony, tdType, "DrawVines", InstAny, 0, nameof(BeginTd5), nameof(EndTd5));
+            TryPatchTd(harmony, tdType, "DrawReverseVines", InstAny, 0, nameof(BeginTd5), nameof(EndTd5));
+            TryPatchTd(harmony, tdType, "DrawMultiTileVines", InstAny, 0, nameof(BeginTd6), nameof(EndTd6));
+            TryPatchTd(harmony, tdType, "DrawMultiTileGrass", InstAny, 0, nameof(BeginTd6), nameof(EndTd6));
+        }
+
+        private static void TryPatchTd(Harmony harmony, Type type, string name, BindingFlags flags, int paramCount, string pre, string fin)
+        {
+            if (type == null) return;
+            try
+            {
+                MethodInfo m = null;
+                foreach (MethodInfo cand in type.GetMethods(flags))
+                {
+                    if (cand.Name == name && cand.GetParameters().Length == paramCount) { m = cand; break; }
+                }
+                if (m == null) return;
+                harmony.Patch(
+                    m,
+                    prefix: new HarmonyMethod(typeof(FrameProfilerHooks), pre),
+                    finalizer: new HarmonyMethod(typeof(FrameProfilerHooks), fin));
+            }
+            catch { }
+        }
+
+        private static void BeginTd(int idx)
+        {
+            if (_profiler != null && _profiler.Enabled)
+                _tdStart[idx] = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+
+        private static Exception EndTd(int idx, Exception ex)
+        {
+            if (_profiler != null && _profiler.Enabled)
+            {
+                long start = _tdStart[idx];
+                if (start != 0)
+                {
+                    long dt = System.Diagnostics.Stopwatch.GetTimestamp() - start;
+                    _tdStart[idx] = 0;
+                    _tdTotal[idx] += dt;
+                    if (dt > _tdMax[idx]) _tdMax[idx] = dt;
+                    _tdCalls[idx]++;
+                }
+            }
+            return ex;
+        }
+
+        private static void FlushTilesDrawSubPasses(double ticksToMs)
+        {
+            int frames = _tdCalls[0];
+            if (frames <= 0) frames = _tdCalls[1];
+            if (frames <= 0) return;
+
+            _updSb.Clear();
+            _updSb.Append("Prof.TilesDraw(ms/f|max/n):");
+            for (int i = 0; i < TdPassCount; i++)
+            {
+                int n = _tdCalls[i];
+                if (n > 0)
+                {
+                    double msPerFrame = (_tdTotal[i] * ticksToMs) / frames;
+                    double max = _tdMax[i] * ticksToMs;
+                    _updSb.Append(' ').Append(TdPassNames[i]).Append('=')
+                          .Append(msPerFrame.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)).Append('(')
+                          .Append(max.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)).Append('/')
+                          .Append(n).Append(')');
+                }
+                _tdTotal[i] = 0;
+                _tdMax[i] = 0;
+                _tdCalls[i] = 0;
+                _tdStart[i] = 0;
+            }
+            StubLogger.Info(_updSb.ToString());
+        }
+
+        private static void BeginTd0() => BeginTd(0); private static Exception EndTd0(Exception __exception) => EndTd(0, __exception);
+        private static void BeginTd1() => BeginTd(1); private static Exception EndTd1(Exception __exception) => EndTd(1, __exception);
+        private static void BeginTd2() => BeginTd(2); private static Exception EndTd2(Exception __exception) => EndTd(2, __exception);
+        private static void BeginTd3() => BeginTd(3); private static Exception EndTd3(Exception __exception) => EndTd(3, __exception);
+        private static void BeginTd4() => BeginTd(4); private static Exception EndTd4(Exception __exception) => EndTd(4, __exception);
+        private static void BeginTd5() => BeginTd(5); private static Exception EndTd5(Exception __exception) => EndTd(5, __exception);
+        private static void BeginTd6() => BeginTd(6); private static Exception EndTd6(Exception __exception) => EndTd(6, __exception);
+
+        // --- Zero-allocation per-type Projectile.Update profiler ---
+        private struct ProjTimingState
+        {
+            public long Start;
+            public int Type;
+            public bool Active;
+        }
+
+        private const int MaxProjTypes = 2048;
+        private static readonly long[] _projTypeTicks = new long[MaxProjTypes];
+        private static readonly int[] _projTypeCalls = new int[MaxProjTypes];
+        private static readonly int[] _projTypeAiStyle = new int[MaxProjTypes];
+        private static readonly int[] _projTopTypesScratch = new int[8];
+        private static readonly long[] _projTopTicksScratch = new long[8];
+        private static Func<object, bool> _projGetActive;
+        private static Func<object, int> _projGetType;
+        private static Func<object, int> _projGetAiStyle;
+        private static bool _projProfilerInstalled;
+
+        private static void InstallProjectileTypeProfiler(Harmony harmony, Assembly terrariaAssembly)
+        {
+            if (_projProfilerInstalled || harmony == null || terrariaAssembly == null) return;
+            try
+            {
+                const BindingFlags InstAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                Type projType = terrariaAssembly.GetType("Terraria.Projectile", false);
+                MethodInfo updMethod = projType?.GetMethod("Update", InstAny, null, new[] { typeof(int) }, null);
+                FieldInfo fActive = projType?.GetField("active", InstAny);
+                FieldInfo fType = projType?.GetField("type", InstAny);
+                FieldInfo fAi = projType?.GetField("aiStyle", InstAny);
+                if (updMethod == null || fActive == null || fType == null || fAi == null) return;
+
+                _projGetActive = BuildObjFieldGetter<bool>(projType, fActive);
+                _projGetType = BuildObjFieldGetter<int>(projType, fType);
+                _projGetAiStyle = BuildObjFieldGetter<int>(projType, fAi);
+                if (_projGetActive == null || _projGetType == null || _projGetAiStyle == null) return;
+
+                harmony.Patch(
+                    updMethod,
+                    prefix: new HarmonyMethod(typeof(FrameProfilerHooks), nameof(BeginProjUpdate)),
+                    finalizer: new HarmonyMethod(typeof(FrameProfilerHooks), nameof(EndProjUpdate)));
+                _projProfilerInstalled = true;
+                StubLogger.Info("FrameProfiler: installed per-type Projectile.Update(int) profiler.");
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn("FrameProfiler: Projectile.Update profiler skipped: " + ex.Message);
+            }
+        }
+
+        private static Func<object, T> BuildObjFieldGetter<T>(Type owner, FieldInfo field)
+        {
+            var dm = new DynamicMethod("ProfGet_" + owner.Name + "_" + field.Name, typeof(T), new[] { typeof(object) }, owner, true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Castclass, owner);
+            il.Emit(OpCodes.Ldfld, field);
+            il.Emit(OpCodes.Ret);
+            return (Func<object, T>)dm.CreateDelegate(typeof(Func<object, T>));
+        }
+
+        private static void BeginProjUpdate(object __instance, out ProjTimingState __state)
+        {
+            __state = default;
+            if (_profiler == null || !_profiler.Enabled || __instance == null || !_projGetActive(__instance))
+                return;
+
+            int t = _projGetType(__instance);
+            if ((uint)t < MaxProjTypes)
+            {
+                _projTypeAiStyle[t] = _projGetAiStyle(__instance);
+                __state.Start = System.Diagnostics.Stopwatch.GetTimestamp();
+                __state.Type = t;
+                __state.Active = true;
+            }
+        }
+
+        private static Exception EndProjUpdate(Exception __exception, ProjTimingState __state)
+        {
+            if (__state.Active)
+            {
+                long dt = System.Diagnostics.Stopwatch.GetTimestamp() - __state.Start;
+                int type = __state.Type;
+                if (dt >= 0 && (uint)type < MaxProjTypes)
+                {
+                    _projTypeTicks[type] += dt;
+                    _projTypeCalls[type]++;
+                }
+            }
+            return __exception;
+        }
+
+        private static void FlushProjectileTypes(int ticks, double ticksToMs)
+        {
+            if (!_projProfilerInstalled) return;
+
+            Array.Clear(_projTopTypesScratch, 0, _projTopTypesScratch.Length);
+            Array.Clear(_projTopTicksScratch, 0, _projTopTicksScratch.Length);
+            long totalCalls = 0;
+            for (int t = 0; t < MaxProjTypes; t++)
+            {
+                int c = _projTypeCalls[t];
+                if (c == 0) continue;
+                totalCalls += c;
+                long tk = _projTypeTicks[t];
+                if (tk > _projTopTicksScratch[7])
+                {
+                    int pos = 7;
+                    while (pos > 0 && tk > _projTopTicksScratch[pos - 1])
+                    {
+                        _projTopTicksScratch[pos] = _projTopTicksScratch[pos - 1];
+                        _projTopTypesScratch[pos] = _projTopTypesScratch[pos - 1];
+                        pos--;
+                    }
+                    _projTopTicksScratch[pos] = tk;
+                    _projTopTypesScratch[pos] = t;
+                }
+            }
+
+            _updSb.Clear();
+            _updSb.Append("Prof.ProjTypes(avgMs/tick|n/tick): active/tick=")
+                  .Append((totalCalls / (double)ticks).ToString("F1", System.Globalization.CultureInfo.InvariantCulture));
+            for (int i = 0; i < 8 && _projTopTicksScratch[i] > 0; i++)
+            {
+                int t = _projTopTypesScratch[i];
+                double msPerTick = (_projTopTicksScratch[i] * ticksToMs) / ticks;
+                double callsPerTick = _projTypeCalls[t] / (double)ticks;
+                _updSb.Append(" type").Append(t)
+                      .Append("(ai=").Append(_projTypeAiStyle[t]).Append(")=")
+                      .Append(msPerTick.ToString("F3", System.Globalization.CultureInfo.InvariantCulture))
+                      .Append("ms(").Append(callsPerTick.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)).Append(')');
+            }
+            StubLogger.Info(_updSb.ToString());
+
+            Array.Clear(_projTypeTicks, 0, MaxProjTypes);
+            Array.Clear(_projTypeCalls, 0, MaxProjTypes);
+        }
+
+        private static void BeginUpd0() => BeginUpd(0);   private static Exception EndUpd0(Exception __exception) => EndUpd(0, __exception);
+        private static void BeginUpd1() => BeginUpd(1);   private static Exception EndUpd1(Exception __exception) => EndUpd(1, __exception);
+        private static void BeginUpd2() => BeginUpd(2);   private static Exception EndUpd2(Exception __exception) => EndUpd(2, __exception);
+        private static void BeginUpd3() => BeginUpd(3);   private static Exception EndUpd3(Exception __exception) => EndUpd(3, __exception);
+        private static void BeginUpd4() => BeginUpd(4);   private static Exception EndUpd4(Exception __exception) => EndUpd(4, __exception);
+        private static void BeginUpd5() => BeginUpd(5);   private static Exception EndUpd5(Exception __exception) => EndUpd(5, __exception);
+        private static void BeginUpd6() => BeginUpd(6);   private static Exception EndUpd6(Exception __exception) => EndUpd(6, __exception);
+        private static void BeginUpd7() => BeginUpd(7);   private static Exception EndUpd7(Exception __exception) => EndUpd(7, __exception);
+        private static void BeginUpd8() => BeginUpd(8);   private static Exception EndUpd8(Exception __exception) => EndUpd(8, __exception);
+        private static void BeginUpd9() => BeginUpd(9);   private static Exception EndUpd9(Exception __exception) => EndUpd(9, __exception);
+        private static void BeginUpd10() => BeginUpd(10); private static Exception EndUpd10(Exception __exception) => EndUpd(10, __exception);
+        private static void BeginUpd11() => BeginUpd(11); private static Exception EndUpd11(Exception __exception) => EndUpd(11, __exception);
+        private static void BeginUpd12() => BeginUpd(12); private static Exception EndUpd12(Exception __exception) => EndUpd(12, __exception);
+        private static void BeginUpd13() => BeginUpd(13); private static Exception EndUpd13(Exception __exception) => EndUpd(13, __exception);
     }
 }

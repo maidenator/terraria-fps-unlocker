@@ -1,5 +1,6 @@
 using unlockfps_terraria.Models;
 using unlockfps_terraria.Services;
+using unlockfps_terraria.Utility;
 
 namespace unlockfps_terraria.UI;
 
@@ -33,7 +34,12 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _chkInterpGore;
     private readonly CheckBox _chkForceFrameSkipOff;
     private readonly CheckBox _chkEnableProfiler;
+    private readonly CheckBox _chkRtStagger;
+    private readonly NumericUpDown _nudRtSlice;
+    private readonly CheckBox _chkGpuLighting;
+    private readonly CheckBox _chkDxvk;
 #if EXPERIMENTAL
+    private readonly CheckBox _chkVSync;
     private readonly CheckBox _chkTileScratch;
     private readonly CheckBox _chkNineSliceBatch;
 #endif
@@ -48,7 +54,7 @@ public sealed class SettingsForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(460, 402);
+        ClientSize = new Size(460, 498);
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -56,7 +62,7 @@ public sealed class SettingsForm : Form
         var tabs = new TabControl
         {
             Location = new Point(12, 12),
-            Size = new Size(436, 338)
+            Size = new Size(436, 434)
         };
 
         // --- Tab 1: General ---
@@ -122,7 +128,9 @@ public sealed class SettingsForm : Form
 
         var lblDisplayNote = new Label
         {
-            Text = "Note: Terraria's native VSync is left untouched so it matches your monitor refresh rate cleanly without resetting graphics targets.",
+            Text = AppVersion.Experimental
+                ? "VSync is configured under Terraria Engine. Changes take effect the next time Terraria starts."
+                : "Terraria's native VSync is left untouched and may limit FPS to your monitor's refresh rate.",
             Location = new Point(12, 186),
             Size = new Size(404, 42),
             ForeColor = SystemColors.GrayText
@@ -134,38 +142,55 @@ public sealed class SettingsForm : Form
         // --- Tab 3: Terraria Engine ---
         var tabEngine = new TabPage("Terraria Engine") { Padding = new Padding(10) };
 
-        _chkEnableInterp = new CheckBox { Text = "Enable Sub-Frame Interpolation (smooth >60 FPS at 60 TPS logic)", Location = new Point(12, 16), AutoSize = true };
+        _chkEnableInterp = new CheckBox { Text = "Smooth motion above 60 FPS (interpolation)", Location = new Point(12, 14), AutoSize = true };
         _chkEnableInterp.CheckedChanged += (_, _) => UpdateEnabledStates();
 
-        _chkInterpEntities = new CheckBox { Text = "Interpolate Entities (Players, Swing, NPCs, Projectiles, Items, Dust)", Location = new Point(32, 48), AutoSize = true };
-        _chkInterpGore = new CheckBox { Text = "Interpolate Gore effects", Location = new Point(32, 76), AutoSize = true };
-        _chkForceFrameSkipOff = new CheckBox { Text = "Force Frame Skip OFF (required for >60 FPS rendering)", Location = new Point(12, 112), AutoSize = true };
-        _chkEnableProfiler = new CheckBox { Text = "Enable Frame Profiler (enable before launch; logs && CSV)", Location = new Point(12, 140), AutoSize = true };
+        _chkInterpEntities = new CheckBox { Text = "Smooth players, enemies, projectiles, items, and particles", Location = new Point(32, 40), AutoSize = true };
+        _chkInterpGore = new CheckBox { Text = "Smooth gore and debris", Location = new Point(32, 66), AutoSize = true };
+        _chkForceFrameSkipOff = new CheckBox { Text = "Keep Terraria's Frame Skip turned off (recommended)", Location = new Point(12, 96), AutoSize = true };
+        _chkEnableProfiler = new CheckBox { Text = "Record performance stats (enable before launch; logs && CSV)", Location = new Point(12, 122), AutoSize = true };
+
+        _chkRtStagger = new CheckBox { Text = "Reduce stutter while moving (spread world redraws)", Location = new Point(12, 150), AutoSize = true };
+        _chkRtStagger.CheckedChanged += (_, _) => UpdateEnabledStates();
+
+        var lblRtSlice = new Label { Text = "World redraw spread (0 = instant, 4 = smoothest):", Location = new Point(32, 180), AutoSize = true };
+        _nudRtSlice = new NumericUpDown { Location = new Point(342, 177), Size = new Size(52, 23), Minimum = 0, Maximum = 16 };
+
+        _chkGpuLighting = new CheckBox { Text = "Hardware-accelerated lighting (Color lighting; restart)", Location = new Point(12, 208), AutoSize = true };
+        _chkDxvk = new CheckBox { Text = "Use Vulkan renderer via DXVK (optional; restart Terraria)", Location = new Point(12, 236), AutoSize = true };
 #if EXPERIMENTAL
+        _chkVSync = new CheckBox { Text = "Use VSync (match monitor refresh rate; restart Terraria)", Location = new Point(12, 264), AutoSize = true };
+        tabEngine.Controls.Add(_chkVSync);
         var trials = new TabPage("Experimental");
         var warning = new Label { Text = "These rendering options may cause glitches or lower performance. Both are off by default.", Location = new(12, 16), Size = new(398, 44) };
-        _chkTileScratch = new CheckBox { Text = "Reuse tile drawing scratch (Color)", Location = new Point(12, 70), AutoSize = true };
-        _chkNineSliceBatch = new CheckBox { Text = "Batch nine-slice tiles (Color)", Location = new Point(12, 102), AutoSize = true };
+        _chkTileScratch = new CheckBox { Text = "Reduce memory stutter during world redraws (Color)", Location = new Point(12, 70), AutoSize = true };
+        _chkNineSliceBatch = new CheckBox { Text = "Faster framed block drawing (Color)", Location = new Point(12, 102), AutoSize = true };
 
         var reset = new Button { Text = "Reset Experimental Settings", Location = new(12, 150), Size = new(198, 30) };
-        reset.Click += (_, _) => _chkTileScratch.Checked = _chkNineSliceBatch.Checked = false;
+        reset.Click += (_, _) =>
+        {
+            _chkTileScratch.Checked = _chkNineSliceBatch.Checked = false;
+            _chkVSync.Checked = true;
+        };
         trials.Controls.AddRange([warning, _chkTileScratch, _chkNineSliceBatch, reset]);
 #endif
         var lblNote = new Label
         {
-            Text = "Interpolation keeps Terraria's 60 TPS logic and native VSync. Color lighting runs at a 15 Hz cadence. Game files are never modified.",
-            Location = new Point(12, 184),
-            Size = new Size(404, 72),
+            Text = AppVersion.Experimental
+                ? "Turn off VSync and select Uncapped to render above your refresh rate. For DXVK, place official x32/d3d9.dll in %LocalAppData%\\TerrariaFpsUnlocker\\dxvk\\."
+                : "Interpolation keeps Terraria's 60 TPS logic. For DXVK, place official x32/d3d9.dll in %LocalAppData%\\TerrariaFpsUnlocker\\dxvk\\. Game files are never modified.",
+            Location = new Point(12, AppVersion.Experimental ? 298 : 270),
+            Size = new Size(404, 88),
             ForeColor = SystemColors.GrayText
         };
 
-        tabEngine.Controls.AddRange([_chkEnableInterp, _chkInterpEntities, _chkInterpGore, _chkForceFrameSkipOff, _chkEnableProfiler, lblNote]);
+        tabEngine.Controls.AddRange([_chkEnableInterp, _chkInterpEntities, _chkInterpGore, _chkForceFrameSkipOff, _chkEnableProfiler, _chkRtStagger, lblRtSlice, _nudRtSlice, _chkGpuLighting, _chkDxvk, lblNote]);
         tabs.TabPages.Add(tabEngine);
 #if EXPERIMENTAL
         tabs.TabPages.Add(trials);
 #endif
 
-        var btnSave = new Button { Text = "Save", Location = new Point(286, 362), Size = new Size(78, 28), DialogResult = DialogResult.OK };
+        var btnSave = new Button { Text = "Save", Location = new Point(286, 458), Size = new Size(78, 28), DialogResult = DialogResult.OK };
         btnSave.Click += (_, _) => SaveAndClose();
 
         var updates = new TabPage("Updates");
@@ -194,7 +219,7 @@ public sealed class SettingsForm : Form
         tabs.TabPages.Add(updates);
         Controls.Add(tabs);
 
-        var btnCancel = new Button { Text = "Cancel", Location = new Point(370, 362), Size = new Size(78, 28), DialogResult = DialogResult.Cancel };
+        var btnCancel = new Button { Text = "Cancel", Location = new Point(370, 458), Size = new Size(78, 28), DialogResult = DialogResult.Cancel };
 
         AcceptButton = btnSave;
         CancelButton = btnCancel;
@@ -227,7 +252,12 @@ public sealed class SettingsForm : Form
         _chkInterpGore.Checked = cfg.InterpolateGore;
         _chkForceFrameSkipOff.Checked = cfg.ForceFrameSkipOff;
         _chkEnableProfiler.Checked = cfg.EnableProfiler;
+        _chkRtStagger.Checked = cfg.EnableRtStagger;
+        _nudRtSlice.Value = Math.Clamp(cfg.RtSliceCount, (int)_nudRtSlice.Minimum, (int)_nudRtSlice.Maximum);
+        _chkGpuLighting.Checked = cfg.EnableGpuLighting;
+        _chkDxvk.Checked = cfg.EnableDxvk;
 #if EXPERIMENTAL
+        _chkVSync.Checked = !cfg.DisableVSync;
         _chkTileScratch.Checked = cfg.EnableTileScratch;
         _chkNineSliceBatch.Checked = cfg.EnableNineSliceBatch;
 #endif
@@ -246,6 +276,8 @@ public sealed class SettingsForm : Form
         bool interp = _chkEnableInterp.Checked;
         _chkInterpEntities.Enabled = interp;
         _chkInterpGore.Enabled = interp;
+
+        _nudRtSlice.Enabled = _chkRtStagger.Checked;
     }
 
     private void BrowseForGame()
@@ -329,7 +361,12 @@ public sealed class SettingsForm : Form
             cfg.InterpolateGore = _chkInterpGore.Checked;
             cfg.ForceFrameSkipOff = _chkForceFrameSkipOff.Checked;
             cfg.EnableProfiler = _chkEnableProfiler.Checked;
+            cfg.EnableRtStagger = _chkRtStagger.Checked;
+            cfg.RtSliceCount = (int)_nudRtSlice.Value;
+            cfg.EnableGpuLighting = _chkGpuLighting.Checked;
+            cfg.EnableDxvk = _chkDxvk.Checked;
 #if EXPERIMENTAL
+            cfg.DisableVSync = !_chkVSync.Checked;
             cfg.EnableTileScratch = _chkTileScratch.Checked;
             cfg.EnableNineSliceBatch = _chkNineSliceBatch.Checked;
 #endif

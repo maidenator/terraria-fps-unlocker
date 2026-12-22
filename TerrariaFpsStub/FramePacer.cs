@@ -1,3 +1,4 @@
+#nullable disable
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -16,13 +17,19 @@ namespace TerrariaFpsStub
         [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
         private static extern uint TimeEndPeriod(uint uPeriod);
 
-        private readonly double _ticksPerSecond = Stopwatch.Frequency;
+        private readonly double _ticksPerSecond;
         private readonly long _coarseSleepMarginTicks;
+        private readonly Func<long> _getTimestamp;
+        private readonly Action<int> _sleep;
+        private readonly Action _yield;
+        private readonly Action<int> _spinWait;
         private long _nextFrameTimestamp;
+        private int _lastTargetFps;
         private bool _timerPeriodSet;
 
         public FramePacer()
         {
+            _ticksPerSecond = Stopwatch.Frequency;
             _coarseSleepMarginTicks = (long)(_ticksPerSecond * 0.0010); // 1.0 ms spin margin (leaner CPU/power at high FPS)
             try
             {
@@ -37,30 +44,63 @@ namespace TerrariaFpsStub
             }
         }
 
+        internal FramePacer(
+            double ticksPerSecond,
+            Func<long> getTimestamp,
+            Action<int> sleep,
+            Action yield,
+            Action<int> spinWait)
+        {
+            _ticksPerSecond = ticksPerSecond > 0 ? ticksPerSecond : Stopwatch.Frequency;
+            _coarseSleepMarginTicks = (long)(_ticksPerSecond * 0.0010);
+            _getTimestamp = getTimestamp;
+            _sleep = sleep;
+            _yield = yield;
+            _spinWait = spinWait;
+        }
+
+        private long Now()
+        {
+            return _getTimestamp != null ? _getTimestamp() : Stopwatch.GetTimestamp();
+        }
+
         public void Pace(int targetFps)
         {
             if (targetFps <= 0)
             {
                 _nextFrameTimestamp = 0;
+                _lastTargetFps = 0;
                 return;
             }
 
             long frameDurationTicks = (long)Math.Round(_ticksPerSecond / targetFps);
-            long now = Stopwatch.GetTimestamp();
+            if (frameDurationTicks <= 0)
+                frameDurationTicks = 1;
 
-            if (_nextFrameTimestamp == 0 || now - _nextFrameTimestamp > frameDurationTicks * 2)
+            long now = Now();
+
+            // Never accumulate catch-up debt across late frames: if we are already at or past
+            // the deadline, re-anchor from now so the following frame gets a full, even interval
+            // instead of firing an unpaced micro-frame burst.
+            if (_nextFrameTimestamp == 0 || now >= _nextFrameTimestamp)
             {
                 _nextFrameTimestamp = now + frameDurationTicks;
+                _lastTargetFps = targetFps;
                 return;
             }
 
             long targetTimestamp = _nextFrameTimestamp;
+            if (targetFps != _lastTargetFps && targetTimestamp - now > frameDurationTicks)
+            {
+                targetTimestamp = now + frameDurationTicks;
+            }
+            _lastTargetFps = targetFps;
 
             // Coarse wait using OS sleep while safely above spin margin
             int spins = 0;
             while (true)
             {
-                now = Stopwatch.GetTimestamp();
+                now = Now();
                 long remaining = targetTimestamp - now;
                 if (remaining <= 0)
                     break;
@@ -68,24 +108,28 @@ namespace TerrariaFpsStub
                 if (remaining > _coarseSleepMarginTicks)
                 {
                     int sleepMs = (int)((remaining - _coarseSleepMarginTicks) * 1000.0 / _ticksPerSecond);
-                    if (sleepMs >= 1)
-                    {
-                        Thread.Sleep(sleepMs);
-                    }
-                    else
-                    {
-                        Thread.Sleep(0);
-                    }
+                    int duration = sleepMs >= 1 ? sleepMs : 0;
+                    if (_sleep != null) _sleep(duration);
+                    else Thread.Sleep(duration);
                 }
                 else
                 {
                     // Short spin, occasionally yielding so the game's logic thread is not starved.
-                    if ((spins++ & 0x3F) == 0) Thread.Yield();
-                    else Thread.SpinWait(10);
+                    if ((spins++ & 0x3F) == 0)
+                    {
+                        if (_yield != null) _yield();
+                        else Thread.Yield();
+                    }
+                    else
+                    {
+                        if (_spinWait != null) _spinWait(10);
+                        else Thread.SpinWait(10);
+                    }
                 }
             }
 
-            _nextFrameTimestamp = targetTimestamp + frameDurationTicks;
+            long next = targetTimestamp + frameDurationTicks;
+            _nextFrameTimestamp = next <= now ? now + frameDurationTicks : next;
         }
 
         public void Dispose()

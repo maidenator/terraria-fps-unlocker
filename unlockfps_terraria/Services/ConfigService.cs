@@ -99,7 +99,7 @@ public sealed class ConfigService : IDisposable
                         if (pathToLoad != _configPath)
                         {
                             // Seed a new experimental profile once, without carrying over old trial flags.
-                            if (_experimental) Config.EnableTileScratch = Config.EnableNineSliceBatch = false;
+                            if (_experimental) Config.DisableVSync = Config.EnableTileScratch = Config.EnableNineSliceBatch = false;
                             _savePending = true;
                             SavePendingInternal();
                         }

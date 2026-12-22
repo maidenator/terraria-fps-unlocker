@@ -21,6 +21,12 @@ internal sealed class MainForm : Form
     private readonly MenuStrip _menuStrip;
     private readonly NumericUpDown _nudFps;
     private readonly CheckBox _chkUncapped;
+#if EXPERIMENTAL
+    private readonly CheckBox _chkVSync;
+#endif
+    private readonly CheckBox _chkPerfTweaks;
+    private readonly CheckBox _chkDxvk;
+    private readonly ToolTip _toolTip;
     private readonly TrackBar _tbFps;
     private readonly Button _btnStart;
     private readonly Panel _statusDot;
@@ -52,11 +58,11 @@ internal sealed class MainForm : Form
         Icon appIcon = AppIconFactory.CreateAppIcon();
         Icon = appIcon;
 
-        Text = AppVersion.Experimental ? "Terraria FPS Unlocker — Experimental" : "Terraria FPS Unlocker";
+        Text = $"Terraria FPS Unlocker v{AppVersion.Display}";
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(368, 228);
+        ClientSize = new Size(368, 256);
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -114,6 +120,24 @@ internal sealed class MainForm : Form
         _chkUncapped.CheckedChanged += OnUncappedChanged;
         Controls.Add(_chkUncapped);
 
+        _toolTip = new ToolTip();
+        FormClosed += (_, _) => _toolTip.Dispose();
+
+#if EXPERIMENTAL
+        _chkVSync = new CheckBox
+        {
+            Text = "VSync",
+            Location = new Point(272, y + 2),
+            AutoSize = true
+        };
+        _chkVSync.CheckedChanged += OnVSyncChanged;
+        Controls.Add(_chkVSync);
+
+        _toolTip.SetToolTip(
+            _chkVSync,
+            "Sync frames to your monitor's refresh rate. Turn off to render above refresh rate (restart Terraria to apply).");
+#endif
+
         y += 32;
 
         // Row 2: TrackBar slider (same 30-1000 range as the numeric box)
@@ -152,7 +176,34 @@ internal sealed class MainForm : Form
             Controls.Add(btnPreset);
         }
 
-        y += 34;
+        y += 32;
+
+        // Row 2.5: Performance tweaks & DXVK quick toggles
+        _chkPerfTweaks = new CheckBox
+        {
+            Text = "Performance tweaks",
+            Location = new Point(16, y),
+            AutoSize = true
+        };
+        _chkPerfTweaks.CheckedChanged += OnPerfTweaksChanged;
+        Controls.Add(_chkPerfTweaks);
+        _toolTip.SetToolTip(
+            _chkPerfTweaks,
+            "Enables recommended performance tweaks (stutter reduction, world redraw spread = 4, and hardware-accelerated lighting). Excludes DXVK. Restart Terraria to apply.");
+
+        _chkDxvk = new CheckBox
+        {
+            Text = "DXVK (Vulkan)",
+            Location = new Point(182, y),
+            AutoSize = true
+        };
+        _chkDxvk.CheckedChanged += OnDxvkChanged;
+        Controls.Add(_chkDxvk);
+        _toolTip.SetToolTip(
+            _chkDxvk,
+            @"Use Vulkan renderer via DXVK (suggested for non-NVIDIA graphics cards). Place official x32/d3d9.dll in %LocalAppData%\TerrariaFpsUnlocker\dxvk\ and restart Terraria.");
+
+        y += 28;
 
         // Row 3: Telemetry & Status bar
         _statusDot = new Panel
@@ -334,6 +385,11 @@ internal sealed class MainForm : Form
             _chkUncapped.Checked = cfg.UncappedFps;
             _nudFps.Enabled = !cfg.UncappedFps;
             _tbFps.Enabled = !cfg.UncappedFps;
+#if EXPERIMENTAL
+            _chkVSync.Checked = !cfg.DisableVSync;
+#endif
+            _chkPerfTweaks.Checked = cfg.EnableRtStagger && cfg.RtSliceCount > 0 && cfg.EnableGpuLighting;
+            _chkDxvk.Checked = cfg.EnableDxvk;
 
             _lblGamePath.Text = GameLocatorService.IsValidGamePath(cfg.GamePath)
                 ? $"Game: {cfg.GamePath}"
@@ -382,6 +438,34 @@ internal sealed class MainForm : Form
         _nudFps.Enabled = !uncapped;
         _tbFps.Enabled = !uncapped;
         _configService.Update(c => c.UncappedFps = uncapped);
+    }
+
+#if EXPERIMENTAL
+    private void OnVSyncChanged(object? sender, EventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        bool disableVSync = !_chkVSync.Checked;
+        _configService.Update(c => c.DisableVSync = disableVSync);
+    }
+#endif
+
+    private void OnPerfTweaksChanged(object? sender, EventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        bool enable = _chkPerfTweaks.Checked;
+        _configService.Update(c =>
+        {
+            c.EnableRtStagger = enable;
+            c.RtSliceCount = enable ? (c.RtSliceCount > 0 ? c.RtSliceCount : 4) : 0;
+            c.EnableGpuLighting = enable;
+        });
+    }
+
+    private void OnDxvkChanged(object? sender, EventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        bool enable = _chkDxvk.Checked;
+        _configService.Update(c => c.EnableDxvk = enable);
     }
 
     private void ApplyFpsPreset(int fps)
@@ -605,7 +689,7 @@ internal sealed class MainForm : Form
         {
             MessageBox.Show(
                 this,
-                "No profiler CSV found yet. Enable 'Frame Profiler' in Settings → Terraria Engine while Terraria is running to generate profiler.csv.",
+                "No profiler CSV found yet. Enable 'Record performance stats' in Settings → Terraria Engine before launching Terraria to generate profiler.csv.",
                 "Terraria FPS Unlocker",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
@@ -691,7 +775,8 @@ internal sealed class MainForm : Form
             $"Config: targetFps={cfg.EffectiveConfiguredFps} uncapped={cfg.UncappedFps} " +
             $"powersave={cfg.UsePowerSave}({cfg.PowerSaveFps}) interp={cfg.EnableInterpolation} " +
             $"entities={cfg.InterpolateEntities} gore={cfg.InterpolateGore} frameskipOff={cfg.ForceFrameSkipOff} " +
-            $"profiler={cfg.EnableProfiler} tileScratch={cfg.EnableTileScratch} nineSliceBatch={cfg.EnableNineSliceBatch} priority={cfg.Priority}");
+            $"profiler={cfg.EnableProfiler} tileScratch={cfg.EnableTileScratch} nineSliceBatch={cfg.EnableNineSliceBatch} " +
+            $"rtStagger={cfg.EnableRtStagger} rtSlice={cfg.RtSliceCount} gpuLight={cfg.EnableGpuLighting} priority={cfg.Priority}");
         sb.AppendLine($"Stub log: {_processService.StubLogPath}");
         sb.AppendLine($"Profiler CSV: {_processService.ProfilerCsvPath}");
         sb.AppendLine("--- stub log (last 80 lines) ---");

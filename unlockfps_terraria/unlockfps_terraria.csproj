@@ -6,7 +6,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>unlockfps_terraria</AssemblyName>
+    <AssemblyName Condition="'$(PublishSingleFile)' == 'true'">unlockfps_terraria_v$(Version)</AssemblyName>
     <RootNamespace>unlockfps_terraria</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Resources\app.ico</ApplicationIcon>

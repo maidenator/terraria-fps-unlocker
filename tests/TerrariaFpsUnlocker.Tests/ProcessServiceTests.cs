@@ -9,6 +9,47 @@ namespace TerrariaFpsUnlocker.Tests;
 public class ProcessServiceTests
 {
     [Fact]
+    public void Dxvk_OnlyStagesForOptedInHost_AndNeverUsesStaleCopy()
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cfg = new Config { GamePath = Path.Combine(root, "game", "Terraria.exe") };
+            Assert.False(cfg.EnableDxvk);
+            var normal = ProcessService.PrepareRuntime(cfg, root);
+            string sourceDir = Path.Combine(root, "dxvk");
+            Assert.False(Directory.Exists(sourceDir));
+            cfg.EnableDxvk = true;
+            Assert.Throws<FileNotFoundException>(() => ProcessService.PrepareRuntime(cfg, root));
+            string source = Path.Combine(sourceDir, "d3d9.dll");
+            File.WriteAllText(source, "not a DLL");
+            Assert.Throws<InvalidDataException>(() => ProcessService.PrepareRuntime(cfg, root));
+            File.Copy(Path.Combine(Environment.SystemDirectory, "d3d9.dll"), source, true);
+            if (Environment.Is64BitProcess)
+                Assert.Throws<InvalidDataException>(() => ProcessService.PrepareRuntime(cfg, root));
+
+            // Use Windows' x86 D3D9 as a native PE fixture. Never execute it.
+            string x86 = Environment.GetFolderPath(Environment.SpecialFolder.SystemX86);
+            File.Copy(Path.Combine(x86, "user32.dll"), source, true);
+            Assert.Throws<InvalidDataException>(() => ProcessService.PrepareRuntime(cfg, root));
+            File.Copy(Path.Combine(x86, "d3d9.dll"), source, true);
+            var enabled = ProcessService.PrepareRuntime(cfg, root);
+            Assert.NotEqual(normal.FileName, enabled.FileName);
+            Assert.True(File.Exists(enabled.FileName));
+            Assert.Equal(sourceDir, enabled.Environment["DXVK_LOG_PATH"]);
+            string staged = Path.Combine(Path.GetDirectoryName(enabled.FileName)!, "d3d9.dll");
+            Assert.True(File.ReadAllBytes(source).AsSpan().SequenceEqual(File.ReadAllBytes(staged)));
+            File.Delete(source);
+            Assert.Throws<FileNotFoundException>(() => ProcessService.PrepareRuntime(cfg, root));
+            cfg.EnableDxvk = false;
+            Assert.Equal(normal.FileName, ProcessService.PrepareRuntime(cfg, root).FileName);
+            Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(normal.FileName)!, "d3d9.dll")));
+            Assert.False(Directory.Exists(normal.WorkingDirectory));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public void EmbeddedRuntime_ContainsTheTelemetryFixAndGroupedProfiler()
     {
         using var resource=typeof(ProcessService).Assembly.GetManifestResourceStream("unlockfps_terraria.Resources.TerrariaFpsStub.exe");
@@ -20,7 +61,7 @@ public class ProcessServiceTests
         Assert.Contains("GroupedDrawHooks",types);
         bool experimental = unlockfps_terraria.Utility.AppVersion.Display.Contains("-experimental.");
         Assert.Equal(experimental, unlockfps_terraria.Utility.AppVersion.Experimental);
-        foreach (string name in new[] { "TileDrawScratchHooks", "TileDrawScratchPool", "NineSliceBatchHooks", "NineSliceEmitter", "NineSliceGeometry" })
+        foreach (string name in new[] { "TileDrawScratchHooks", "TileDrawScratchPool", "NineSliceBatchHooks", "NineSliceEmitter", "NineSliceGeometry", "VSyncHooks" })
             Assert.Equal(experimental, types.Contains(name));
         Assert.NotEqual(Guid.Empty,metadata.GetGuid(metadata.GetModuleDefinition().Mvid));
         Assert.Equal(Machine.I386,pe.PEHeaders.CoffHeader.Machine);
@@ -75,6 +116,9 @@ public class ProcessServiceTests
             EnableProfiler = true,
             EnableTileScratch = true,
             EnableNineSliceBatch = true,
+            EnableRtStagger = false,
+            RtSliceCount = 4,
+            EnableGpuLighting = true,
             AdditionalCommandLine = "-skipintro \"my arg\""
         };
 
@@ -90,10 +134,33 @@ public class ProcessServiceTests
         Assert.Equal("1", args[args.IndexOf("--profiler") + 1]);
         Assert.Equal("1", args[args.IndexOf("--tile-scratch") + 1]);
         Assert.Equal("1", args[args.IndexOf("--nine-slice-batch") + 1]);
+        Assert.Equal("0", args[args.IndexOf("--rt-stagger") + 1]);
+        Assert.Equal("4", args[args.IndexOf("--rt-slice") + 1]);
+        Assert.Equal("1", args[args.IndexOf("--gpu-light") + 1]);
+
+        var parsed = TerrariaFpsStub.StubLaunchOptions.Parse(args.ToArray());
+        Assert.False(parsed.EnableRtStagger);
+        Assert.Equal(4, parsed.RtSliceCount);
+        Assert.True(parsed.EnableGpuLighting);
 
         int separator = args.IndexOf("--");
         Assert.True(separator > 0);
         Assert.Equal(new[] { "-skipintro", "my arg" }, args.Skip(separator + 1).ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VSyncOverride_IsExperimentalAndIndependentOfCap(bool uncapped)
+    {
+        var cfg = new Config { FPSTarget = 240, UncappedFps = uncapped };
+        var defaults = ProcessService.BuildStubArgumentList(cfg, "pipe");
+        Assert.False(TerrariaFpsStub.StubLaunchOptions.Parse(defaults.ToArray()).DisableVSync);
+        cfg.DisableVSync = true;
+        var args = ProcessService.BuildStubArgumentList(cfg, "pipe");
+        var options = TerrariaFpsStub.StubLaunchOptions.Parse(args.ToArray());
+        Assert.Equal(unlockfps_terraria.Utility.AppVersion.Experimental, options.DisableVSync);
+        Assert.Equal(uncapped ? 0 : 240, options.TargetFps);
     }
 
     [Fact]

@@ -25,7 +25,7 @@ public sealed class ConfigServiceTests : IDisposable
     {
         using var stable = new ConfigService(_tempDir);
         Assert.Equal(UpdateChannel.Stable, stable.Channel);
-        stable.Update(c => { c.FPSTarget = 165; c.EnableNineSliceBatch = c.EnableTileScratch = true; });
+        stable.Update(c => { c.FPSTarget = 165; c.DisableVSync = c.EnableNineSliceBatch = c.EnableTileScratch = true; });
         stable.Flush();
         stable.SetChannel(UpdateChannel.Experimental);
         using (var trial = new ConfigService(_tempDir, experimental: true))
@@ -33,9 +33,10 @@ public sealed class ConfigServiceTests : IDisposable
             Assert.EndsWith("fps_config.experimental.json", trial.ConfigPath);
             Assert.Equal(165, trial.Config.FPSTarget);
             Assert.False(trial.Config.EnableTileScratch);
+            Assert.False(trial.Config.DisableVSync);
             Assert.False(trial.Config.EnableNineSliceBatch);
             Assert.Equal(UpdateChannel.Experimental, trial.Channel);
-            trial.Update(c => { c.FPSTarget = 240; c.EnableTileScratch = true; });
+            trial.Update(c => { c.FPSTarget = 240; c.DisableVSync = c.EnableTileScratch = true; });
             trial.SetChannel(UpdateChannel.Stable);
         }
         using var restored = new ConfigService(_tempDir);
@@ -44,6 +45,7 @@ public sealed class ConfigServiceTests : IDisposable
         using var again = new ConfigService(_tempDir, experimental: true);
         Assert.Equal(240, again.Config.FPSTarget);
         Assert.True(again.Config.EnableTileScratch);
+        Assert.True(again.Config.DisableVSync);
         Assert.Equal(UpdateChannel.Stable, again.Channel);
     }
 
@@ -64,7 +66,15 @@ public sealed class ConfigServiceTests : IDisposable
         Config? notified = null;
         service.ConfigChanged += cfg => notified = cfg;
 
-        service.Update(c => { c.FPSTarget = 240; c.EnableTileScratch = true; c.EnableNineSliceBatch = true; });
+        service.Update(c =>
+        {
+            c.FPSTarget = 240;
+            c.EnableTileScratch = true;
+            c.EnableNineSliceBatch = true;
+            c.EnableRtStagger = false;
+            c.RtSliceCount = 4;
+            c.EnableGpuLighting = true;
+        });
 
         Assert.NotNull(notified);
         Assert.Equal(240, notified!.FPSTarget);
@@ -76,6 +86,9 @@ public sealed class ConfigServiceTests : IDisposable
         Assert.Equal(240, reloaded.Config.FPSTarget);
         Assert.True(reloaded.Config.EnableTileScratch);
         Assert.True(reloaded.Config.EnableNineSliceBatch);
+        Assert.False(reloaded.Config.EnableRtStagger);
+        Assert.Equal(4, reloaded.Config.RtSliceCount);
+        Assert.True(reloaded.Config.EnableGpuLighting);
     }
 
     [Fact]

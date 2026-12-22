@@ -158,7 +158,10 @@ public sealed class IpcService : IDisposable
             FrameSkipOff = cfg.ForceFrameSkipOff,
             EnableProfiler = cfg.EnableProfiler,
             EnableTileScratch = cfg.EnableTileScratch,
-            EnableNineSliceBatch = cfg.EnableNineSliceBatch
+            EnableNineSliceBatch = cfg.EnableNineSliceBatch,
+            EnableRtStagger = cfg.EnableRtStagger,
+            RtSliceCount = cfg.RtSliceCount,
+            EnableGpuLighting = cfg.EnableGpuLighting
         });
     }
 

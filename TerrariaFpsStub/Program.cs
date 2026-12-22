@@ -16,6 +16,9 @@ namespace TerrariaFpsStub
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
 
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr LoadLibrary(string lpFileName);
+
         [DllImport("user32.dll")]
         private static extern bool IsWindow(IntPtr hWnd);
 
@@ -36,6 +39,7 @@ namespace TerrariaFpsStub
                 string gameDir = Path.GetDirectoryName(options.GamePath);
                 string stubPath = Assembly.GetExecutingAssembly().Location;
                 string stubDir = Path.GetDirectoryName(stubPath);
+                PreloadLocalD3d9IfPresent(stubDir);
                 StubLogger.Info($"Runtime identity: path='{stubPath}' mvid={FrameProfiler.RuntimeBuildId} profilerSchema={FrameProfiler.CsvSchemaVersion} profilerColumns={FrameProfiler.CsvHeader.Split(',').Length}.");
 
                 StubLogger.Info($"TerrariaFpsStub v{GetHostVersion()} hosting Terraria non-destructively from '{options.GamePath}' (pipe='{options.PipeName}', targetFps={options.TargetFps}).");
@@ -73,9 +77,11 @@ namespace TerrariaFpsStub
                     options.InterpolateEntities,
                     options.InterpolateGore,
                     options.ForceFrameSkipOff,
+                    options.DisableVSync,
                     options.EnableProfiler,
                     options.EnableTileScratch,
-                    options.EnableNineSliceBatch);
+                    options.EnableNineSliceBatch,
+                    args);
 
                 int exitCode = terrariaDomain.ExecuteAssembly(options.GamePath, options.GameArgs);
 
@@ -92,6 +98,24 @@ namespace TerrariaFpsStub
                 StubLogger.Error("Unhandled fatal error in TerrariaFpsStub", ex);
                 TerminateSelf(1);
                 return 1;
+            }
+        }
+
+        private static void PreloadLocalD3d9IfPresent(string stubDir)
+        {
+            if (string.IsNullOrEmpty(stubDir)) return;
+            string localD3d9 = Path.Combine(stubDir, "d3d9.dll");
+            if (!File.Exists(localD3d9)) return;
+
+            IntPtr handle = LoadLibrary(localD3d9);
+            if (handle != IntPtr.Zero)
+            {
+                StubLogger.Info($"DXVK: pre-loaded '{localD3d9}' (0x{handle.ToInt64():X}).");
+            }
+            else
+            {
+                int err = Marshal.GetLastWin32Error();
+                StubLogger.Warn($"DXVK: failed to pre-load '{localD3d9}' (Win32 error {err}); falling back to system d3d9.dll.");
             }
         }
 
@@ -113,7 +137,7 @@ namespace TerrariaFpsStub
             }
         }
 
-        private static void TerminateSelf(int exitCode)
+        internal static void TerminateSelf(int exitCode)
         {
             // Managed shutdown can stall while disposing XNA/WinForms/Steamworks resources.
             // TerminateProcess is immediate; Environment.Exit is only a fallback if it fails.
@@ -199,9 +223,11 @@ namespace TerrariaFpsStub
             bool interpolateEntities,
             bool interpolateGore,
             bool forceFrameSkipOff,
+            bool disableVSync,
             bool enableProfiler,
             bool enableTileScratch,
-            bool enableNineSliceBatch)
+            bool enableNineSliceBatch,
+            string[] rawArgs)
         {
             // Append to the log already seeded by the default AppDomain (do not truncate it).
             StubLogger.Initialize(reset: false);
@@ -243,6 +269,8 @@ namespace TerrariaFpsStub
                 _terrariaAssembly = Assembly.LoadFrom(gamePath);
             }
 
+            StubLaunchOptions parsedRaw = rawArgs != null ? StubLaunchOptions.Parse(rawArgs) : null;
+            bool vanillaBaseline = parsedRaw != null && parsedRaw.VanillaBaseline;
             var settings = new RuntimeSettings
             {
                 TargetFps = targetFps,
@@ -252,9 +280,15 @@ namespace TerrariaFpsStub
                 InterpolateEntities = interpolateEntities,
                 InterpolateGore = interpolateGore,
                 ForceFrameSkipOff = forceFrameSkipOff,
+                DisableVSync = disableVSync,
                 EnableProfiler = enableProfiler,
-                EnableTileScratch = enableTileScratch,
-                EnableNineSliceBatch = enableNineSliceBatch
+                EnableTileScratch = !vanillaBaseline && enableTileScratch,
+                EnableNineSliceBatch = !vanillaBaseline && enableNineSliceBatch,
+                EnableRtStagger = !vanillaBaseline && (parsedRaw == null || parsedRaw.EnableRtStagger),
+                RtSliceCount = !vanillaBaseline && parsedRaw != null ? parsedRaw.RtSliceCount : 0,
+                EnableGpuLighting = !vanillaBaseline && parsedRaw != null && parsedRaw.EnableGpuLighting,
+                VanillaBaseline = vanillaBaseline,
+                Bench = parsedRaw != null ? parsedRaw.Bench : null
             };
 
             _ipcClient = new IpcClient(pipeName, settings);

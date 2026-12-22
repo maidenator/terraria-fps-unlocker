@@ -15,7 +15,7 @@
 
 - **Non-Destructive Runtime Host**: Never patches or overwrites `Terraria.exe` or any game files. Hosts Terraria inside a child `AppDomain` pointing at your Terraria directory so assets, native libraries, and Steamworks (`SteamAppId=105600`) work natively.
 - **Smooth High-FPS Interpolation at 60 TPS**:
-  - Leaves Terraria's native `FrameSkipMode.Off` 60 Hz accumulator and VSync untouched so physics, AI, and multiplayer should remain 100% vanilla.
+  - Leaves Terraria's native `FrameSkipMode.Off` 60 Hz accumulator untouched so physics, AI, and multiplayer should remain 100% vanilla.
   - Interpolates **`Player`** (`position`, `gfxOffY`, weapon swing `itemLocation` / `itemRotation`), **`NPC`** (`position`, `rotation`, `gfxOffY`), **`Projectile`** (`position`, `rotation`, `gfxOffY`), **`WorldItem`** (`position`), **`Gore`** (`position`, `rotation`), and **`Dust`** (`position`, `rotation`).
   - Samples real tick positions via `Main.GameUpdateCount` with angle wrapping, `300px` teleport guards, and `gfxOffY` stair/slope smoothing.
   - Interpolates the camera pan (`Main.CurrentPan`), so scope zoom (holding right-click with the Sniper Rifle, Sniper Scope, Recon Scope or Rifle Scope) moves smoothly above 60 FPS.
@@ -47,7 +47,7 @@
 - **OS**: Windows 10 / 11 (x64)
 - **Game**: Vanilla Terraria (Steam or GOG, tested on Terraria **1.4.6.2**)
 - **Runtimes**:
-  - [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (to run `unlockfps_terraria.exe`)
+  - [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (to run `unlockfps_terraria_v<version>.exe`)
   - .NET Framework 4.8 & XNA Framework 4.0 Redistributable (installed automatically by Steam when running Terraria once; the launcher will detect missing XNA 4.0 and offer to run `xnafx40_redist.msi` from your game folder)
 - **To build from source**: .NET 8 SDK (or newer)
 
@@ -55,15 +55,29 @@
 
 ## Quick Start
 
-1. Download the latest **`unlockfps_terraria.exe`** from the **Releases** page and place it in its own folder (settings are stored in `%LocalAppData%\TerrariaFpsUnlocker\fps_config.json`).
+1. Download the latest **`unlockfps_terraria_v<version>.exe`** from the **Releases** page and place it in its own folder (settings are stored in `%LocalAppData%\TerrariaFpsUnlocker\fps_config.json`).
 2. Make sure **Steam** is running in the background if you use the Steam version of Terraria.
-3. Run **`unlockfps_terraria.exe`**.
+3. Run **`unlockfps_terraria_v<version>.exe`**.
    - On first run, the launcher auto-detects `Terraria.exe` (or prompts you to browse to it).
    - If you get a Windows SmartScreen prompt, click **More info → Run anyway** (the binary is unsigned).
 4. Pick your target FPS (or **Uncapped**).
 5. Click **Start Game**.
 
-> **Tip:** Set Terraria's in-game **Lighting** option to **Color** to benefit from the 15 Hz lighting cadence for maximum FPS above 60, and keep **Frame Skip** set to **Off**. Since Terraria's native VSync is preserved, frame rate naturally tops out at your monitor's refresh rate (e.g., 144 / 165 / 180 Hz).
+The unversioned `unlockfps_terraria.exe` release asset is an identical copy for existing updaters. The SHA-256 checksum applies to both files. In-place updates preserve the installed filename so shortcuts keep working; the window title shows the running version.
+
+> **Tip:** Set Terraria's in-game **Lighting** option to **Color** to benefit from the 15 Hz lighting cadence for maximum FPS above 60, and keep **Frame Skip** set to **Off**. **Uncapped** removes the launcher limit, but native VSync can still limit rendering to the monitor refresh rate.
+
+**Experimental only:** To render above the refresh rate, uncheck **Settings → Experimental → VSync**, save, and restart Terraria. Select **Uncapped** for no software limit, or choose a fixed FPS target. VSync is on by default. Disabling it may cause tearing and higher GPU usage. Driver overrides and background power saving can still limit FPS. To verify in a world, check `Diag:` lines in `stub.log` for `fps` and `tps` (about 60 during normal gameplay).
+
+### Optional DXVK (Direct3D 9 → Vulkan)
+
+DXVK is off by default. It requires a compatible Vulkan driver with 32-bit support. Performance varies by GPU and driver.
+
+1. Download a release archive from [DXVK's official releases](https://github.com/doitsujin/dxvk/releases). The launcher does not download or authenticate DLLs. Use only a trusted source: this file runs native code.
+2. Create `%LocalAppData%\TerrariaFpsUnlocker\dxvk\` and copy **only** `x32/d3d9.dll` there, even on 64-bit Windows. Do not put it in the Terraria folder.
+3. Enable **DXVK** in Settings, save, and restart Terraria through the launcher. Check the DXVK log in the same `dxvk` folder for the Vulkan device in use.
+
+If the game fails to start or renders incorrectly, uncheck DXVK and relaunch. The normal runtime is separate and does not need the DLL. Missing or incompatible DLLs can block an opted-in launch.
 
 ---
 
@@ -79,7 +93,7 @@
 
 ## How It Works
 
-1. `unlockfps_terraria.exe` extracts the embedded `TerrariaFpsStub.exe` (x86, `.NET 4.8`, stamped with `LARGEADDRESSAWARE` to match `Terraria.exe`'s 4 GB virtual address space) and `0Harmony.dll` to `%LocalAppData%\TerrariaFpsUnlocker\runtime\<version>\`.
+1. `unlockfps_terraria_v<version>.exe` extracts the embedded `TerrariaFpsStub.exe` (x86, `.NET 4.8`, stamped with `LARGEADDRESSAWARE` to match `Terraria.exe`'s 4 GB virtual address space) and `0Harmony.dll` to `%LocalAppData%\TerrariaFpsUnlocker\runtime\<version>\`.
 2. `TerrariaFpsStub.exe` creates a child `AppDomain` with `ApplicationBase` set to your Terraria folder, registers `AssemblyResolve` for Terraria's embedded libraries (`ReLogic`, `Newtonsoft.Json`, `Steamworks.NET`, etc.), and pre-installs a single Harmony prefix on `Microsoft.Xna.Framework.Game.BeginRun()`.
 3. When `Game.BeginRun()` fires (after `Program.SavePath`, `Terraria.Main..cctor()`, `GraphicsDevice` creation, and `Main.Initialize()` have all completed), the stub installs:
    - `Main.Update` prefix to force `FrameSkipMode.Off` (if enabled) and refresh mouse coordinates on skipped ticks.
@@ -95,13 +109,13 @@
 Build.cmd
 ```
 
-This builds `TerrariaFpsStub` (`net48`, `x86`, `Release`, `LARGEADDRESSAWARE`), embeds it and `0Harmony.dll` into `unlockfps_terraria`, and publishes a single-file launcher to `.\out\unlockfps_terraria.exe`.
+This builds `TerrariaFpsStub` (`net48`, `x86`, `Release`, `LARGEADDRESSAWARE`), embeds it and `0Harmony.dll` into `unlockfps_terraria`, and publishes a single-file launcher to `.\out\unlockfps_terraria_v<version>.exe`.
 
 To stamp a release version (used by the release workflow):
 
 ```cmd
 Build.cmd 1.2.3 1.2.3.0
-rem Or build a trial instead (same output path):
+rem Or build a trial with its own filename:
 Build.cmd 1.2.3-experimental.1 1.2.3.0
 ```
 
@@ -118,7 +132,7 @@ CI tests stable and experimental builds on pushes to `main` and `dev` and on pul
 
 Use **Options → Settings → Updates** to select a channel. Saving a change checks the new feed but does not install anything without confirmation.
 
-- **Stable** checks the latest stable GitHub release. The runtime excludes the scratch-reuse and nine-slice renderer patches. The frame profiler remains available under **Terraria Engine**.
+- **Stable** checks the latest stable GitHub release. The runtime excludes the scratch-reuse and nine-slice renderer patches. The frame profiler remains available under **Performance**.
 - **Experimental + stable** checks stable releases and numbered experimental prereleases. A final release supersedes experiments with the same base version. Only experimental binaries show **Settings → Experimental**, with both rendering options off by default. Reset them there and click **Save** to disable both.
 - **Return to Stable**: select Stable and save, or use **Check for Updates** if already on that channel. An experimental build can offer an older stable version only during a manual check. Confirm **Return to Stable** to install it. Startup checks never downgrade.
 
@@ -130,7 +144,7 @@ Versions follow [Semantic Versioning](https://semver.org/) and default to `<Vers
 
 1. For a trial, tag `vMAJOR.MINOR.PATCH-experimental.N` on `dev` (for example, `v1.3.0-experimental.1`). Use a base version newer than the current stable release. Only positive, unpadded revision numbers up to nine digits are accepted.
 2. For stable, merge validated changes to `main` and tag `vMAJOR.MINOR.PATCH`. Push the selected tag. The numbered suffix enables `EXPERIMENTAL` in both projects; a normal build excludes the trial hooks.
-3. The Release workflow runs the tests, builds `unlockfps_terraria.exe` and the embedded stub with the tag's version, writes `SHA256SUMS.txt`, and publishes the GitHub Release (prerelease tags are marked as prereleases).
+3. The Release workflow runs the tests, builds `unlockfps_terraria_v<version>.exe` and the embedded stub with the tag's version, writes `SHA256SUMS.txt`, and publishes the GitHub Release (prerelease tags are marked as prereleases).
 
 ---
 

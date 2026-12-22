@@ -109,7 +109,13 @@ namespace TerrariaFpsStub
         public volatile bool ForceFrameSkipOff = true;
         public volatile bool EnableProfiler = false;
         public volatile bool EnableTileScratch = false;
+        public bool DisableVSync = false; // Launch only, before XNA creates the device.
         public volatile bool EnableNineSliceBatch = false;
+        public volatile bool EnableRtStagger = true;
+        public volatile int RtSliceCount = 0;
+        public volatile bool EnableGpuLighting = false;
+        public bool VanillaBaseline = false; // Launch only: disables all perf opts (lighting cadence, GC latency, RT stagger/slice, GPU light, scratch/9-slice).
+        public BenchLaunchOptions Bench = null; // Launch only, null during normal play.
 
         // Live runtime telemetry updated by the game loop
         public volatile bool IsGameFocused = true;
