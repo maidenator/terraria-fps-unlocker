@@ -198,7 +198,7 @@ internal sealed class MainForm : Form
         Controls.Add(_chkDxvk);
         _toolTip.SetToolTip(
             _chkDxvk,
-            @"Use Vulkan renderer via DXVK (suggested for non-NVIDIA GPUs; use Borderless Window). Place official x32/d3d9.dll in %LocalAppData%\TerrariaFpsUnlocker\dxvk\ and restart Terraria.");
+            "Use Vulkan renderer via DXVK (suggested for non-NVIDIA GPUs; use Borderless Window). Downloads official DXVK automatically if needed; restart Terraria to apply.");
 
         y += 28;
 
@@ -455,10 +455,46 @@ internal sealed class MainForm : Form
         });
     }
 
-    private void OnDxvkChanged(object? sender, EventArgs e)
+    private async void OnDxvkChanged(object? sender, EventArgs e)
     {
         if (_suppressUiEvents) return;
         bool enable = _chkDxvk.Checked;
+        if (enable)
+        {
+            _chkDxvk.Enabled = false;
+            string prevStatus = _lblStatus.Text;
+            try
+            {
+                var progress = new Progress<string>(msg =>
+                {
+                    if (!IsDisposed) _lblStatus.Text = msg;
+                });
+                bool ready = await DxvkInstallerService.EnsureInstalledInteractiveAsync(this, _configService, progress);
+                if (IsDisposed) return;
+                if (!ready)
+                {
+                    _suppressUiEvents = true;
+                    _chkDxvk.Checked = false;
+                    _suppressUiEvents = false;
+                    _lblStatus.Text = prevStatus;
+                    return;
+                }
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    _chkDxvk.Enabled = true;
+                    if (_lblStatus.Text.StartsWith("Checking ", StringComparison.Ordinal) ||
+                        _lblStatus.Text.StartsWith("Downloading ", StringComparison.Ordinal) ||
+                        _lblStatus.Text.StartsWith("Extracting ", StringComparison.Ordinal))
+                    {
+                        _lblStatus.Text = prevStatus;
+                    }
+                }
+            }
+        }
+
         _configService.Update(c => c.EnableDxvk = enable);
     }
 

@@ -39,6 +39,7 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _chkGpuLighting;
     private readonly CheckBox _chkDxvk;
     private readonly CheckBox _chkVSync;
+    private bool _loadingConfig;
 #if EXPERIMENTAL
     private readonly CheckBox _chkTileScratch;
     private readonly CheckBox _chkNineSliceBatch;
@@ -165,6 +166,7 @@ public sealed class SettingsForm : Form
             AutoSize = true,
             Visible = showDxvk
         };
+        _chkDxvk.CheckedChanged += OnDxvkCheckedChanged;
         if (showDxvk) nextY += 28;
         _chkVSync = new CheckBox { Text = "Use VSync (match monitor refresh rate; restart Terraria)", Location = new Point(12, nextY), AutoSize = true };
         tabEngine.Controls.Add(_chkVSync);
@@ -186,7 +188,7 @@ public sealed class SettingsForm : Form
         var lblNote = new Label
         {
             Text = showDxvk
-                ? "Turn off VSync and select Uncapped to render above your refresh rate. For DXVK, use Borderless Window and place x32/d3d9.dll in %LocalAppData%\\TerrariaFpsUnlocker\\dxvk\\."
+                ? "Turn off VSync and select Uncapped to render above your refresh rate. Enabling DXVK offers a 1-click download from GitHub (use Borderless Window)."
                 : "Turn off VSync and select Uncapped to render above your refresh rate. Game files on disk are never modified.",
             Location = new Point(12, nextY),
             Size = new Size(404, 88),
@@ -239,7 +241,10 @@ public sealed class SettingsForm : Form
 
     private void LoadFromConfig()
     {
-        Config cfg = _configService.Config;
+        _loadingConfig = true;
+        try
+        {
+            Config cfg = _configService.Config;
         _txtGamePath.Text = cfg.GamePath;
         _chkUpdates.Checked = cfg.CheckForUpdatesOnStartup;
         _chkAutoStart.Checked = cfg.AutoStart;
@@ -271,7 +276,32 @@ public sealed class SettingsForm : Form
         _chkNineSliceBatch.Checked = cfg.EnableNineSliceBatch;
 #endif
 
-        UpdateEnabledStates();
+            UpdateEnabledStates();
+        }
+        finally
+        {
+            _loadingConfig = false;
+        }
+    }
+
+    private async void OnDxvkCheckedChanged(object? sender, EventArgs e)
+    {
+        if (_loadingConfig || !_chkDxvk.Checked) return;
+        _chkDxvk.Enabled = false;
+        try
+        {
+            bool ready = await DxvkInstallerService.EnsureInstalledInteractiveAsync(this, _configService);
+            if (!IsDisposed && !ready)
+            {
+                _loadingConfig = true;
+                _chkDxvk.Checked = false;
+                _loadingConfig = false;
+            }
+        }
+        finally
+        {
+            if (!IsDisposed) _chkDxvk.Enabled = true;
+        }
     }
 
     private void UpdateEnabledStates()

@@ -371,6 +371,25 @@ public sealed class ProcessService : IDisposable
         return psi;
     }
 
+    internal static string GetDxvkSourcePath(string dataDir) => Path.Combine(dataDir, "dxvk", "d3d9.dll");
+
+    internal static bool IsValidDxvkDll(byte[] dll)
+    {
+        if (dll == null || dll.Length == 0) return false;
+        try
+        {
+            using var image = new PEReader(new MemoryStream(dll, writable: false));
+            var headers = image.PEHeaders;
+            return headers.IsDll && headers.CoffHeader.Machine == Machine.I386 &&
+                   headers.PEHeader is { Magic: PEMagic.PE32, ExportTableDirectory.Size: >= 40 } &&
+                   headers.CorHeader == null && ExportsDirect3DCreate9(image);
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
+    }
+
     private static byte[] ReadDxvk(string source)
     {
         const string help = "Use the official DXVK x32/d3d9.dll or turn off DXVK in Settings.";
@@ -378,16 +397,8 @@ public sealed class ProcessService : IDisposable
             throw new FileNotFoundException($"Missing '{source}'. {help}");
 
         byte[] dll = File.ReadAllBytes(source);
-        try
-        {
-            using var image = new PEReader(new MemoryStream(dll, writable: false));
-            var headers = image.PEHeaders;
-            if (headers.IsDll && headers.CoffHeader.Machine == Machine.I386 &&
-                headers.PEHeader is { Magic: PEMagic.PE32, ExportTableDirectory.Size: >= 40 } &&
-                headers.CorHeader == null && ExportsDirect3DCreate9(image))
-                return dll;
-        }
-        catch (BadImageFormatException) { }
+        if (IsValidDxvkDll(dll))
+            return dll;
         throw new InvalidDataException($"'{source}' is not a valid 32-bit Direct3D 9 DLL. {help}");
     }
 
