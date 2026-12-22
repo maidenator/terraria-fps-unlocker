@@ -428,68 +428,68 @@ public sealed class SettingsForm : Form
             "Performance",
             "Smooth motion above 60 FPS and reduce rendering hitches. Options that need launch-time setup or a restart say so below.");
 
-        GroupBox smooth = CreateGroup("Smoothness and interpolation", PageTop, 152);
-        _chkEnableInterp.Text = "Enable frame interpolation (smoother motion above 60 FPS)";
+        GroupBox smooth = CreateGroup("Smooth motion (above 60 FPS)", PageTop, 152);
+        _chkEnableInterp.Text = "Smooth motion above 60 FPS (interpolation)";
         _chkEnableInterp.Location = new Point(14, 24);
         _chkEnableInterp.AutoSize = true;
         _chkEnableInterp.CheckedChanged += (_, _) => UpdateEnabledStates();
-        _chkInterpEntities.Text = "Smooth players, NPCs, enemies, projectiles, items, and dust";
+        _chkInterpEntities.Text = "Smooth players, enemies, projectiles, items, and particles";
         _chkInterpEntities.Location = new Point(34, 84);
         _chkInterpEntities.AutoSize = true;
-        _chkInterpGore.Text = "Smooth gore effects";
+        _chkInterpGore.Text = "Smooth gore and debris";
         _chkInterpGore.Location = new Point(34, 110);
         _chkInterpGore.AutoSize = true;
         smooth.Controls.AddRange([_chkEnableInterp, _chkInterpEntities, _chkInterpGore]);
-        AddHelp(smooth, "Terraria's logic still runs at 60 ticks per second; interpolation only smooths the frames drawn between ticks. Applies live.", 34, 46, 548, 32);
+        AddHelp(smooth, "Game physics still run at 60 updates/sec; this smooths movement between frames so high refresh rates feel fluid. Applies immediately.", 34, 46, 548, 32);
         page.Controls.Add(smooth);
 
-        GroupBox pacing = CreateGroup("Frame pacing and rendering", 260, 364);
-        _chkForceFrameSkipOff.Text = "Force Frame Skip off (needed for high-FPS rendering)";
+        GroupBox pacing = CreateGroup("Performance & stutter reduction", 260, 364);
+        _chkForceFrameSkipOff.Text = "Keep Terraria's Frame Skip turned off (recommended)";
         _chkForceFrameSkipOff.Location = new Point(14, 24);
         _chkForceFrameSkipOff.AutoSize = true;
         pacing.Controls.Add(_chkForceFrameSkipOff);
-        AddHelp(pacing, "Keeps game updates and draw calls in step. Applies live.", 34, 46, 548);
+        AddHelp(pacing, "Prevents Terraria's built-in 60 FPS frame skipper from fighting the unlocker. Applies immediately.", 34, 46, 548);
 
-        _chkRtStagger.Text = "Stagger render-target rebuilds to reduce stutter";
+        _chkRtStagger.Text = "Reduce stutter while moving (spread world redraws)";
         _chkRtStagger.Location = new Point(14, 76);
         _chkRtStagger.AutoSize = true;
         _chkRtStagger.CheckedChanged += (_, _) => UpdateEnabledStates();
         pacing.Controls.Add(_chkRtStagger);
-        AddHelp(pacing, "Spreads heavy tile and wall redraws across frames to reduce stutter. Turn it on before launching Terraria; after that it can be toggled live.", 34, 98, 548, 34);
+        AddHelp(pacing, "Spreads heavy block and wall redraws across multiple frames instead of stalling one frame. Turn on before launching Terraria.", 34, 98, 548, 34);
 
-        var lblSlice = new Label { Text = "Tile/wall rebuild frames:", Location = new Point(34, 137), AutoSize = true };
+        var lblSlice = new Label { Text = "World redraw spread:", Location = new Point(34, 137), AutoSize = true };
         _nudRtSlice.Minimum = 0;
         _nudRtSlice.Maximum = 16;
-        _nudRtSlice.Location = new Point(196, 134);
+        _nudRtSlice.Location = new Point(176, 134);
         _nudRtSlice.Size = new Size(56, 23);
-        _nudRtSlice.AccessibleName = "Tile and wall rebuild slices";
+        _nudRtSlice.AccessibleName = "World redraw spread frames";
         var lblSliceHint = new Label
         {
-            Text = "0 = off, 4 recommended",
-            Location = new Point(260, 137),
+            Text = "0 = instant, 4 = smoothest (recommended)",
+            Location = new Point(240, 137),
             AutoSize = true,
             ForeColor = SystemColors.GrayText,
             UseMnemonic = false
         };
         pacing.Controls.AddRange([lblSlice, _nudRtSlice, lblSliceHint]);
 
-        _chkGpuLighting.Text = "GPU LightMap compositing (Color lighting mode)";
+        _chkGpuLighting.Text = "Hardware-accelerated lighting (Color lighting mode)";
         _chkGpuLighting.Location = new Point(14, 170);
         _chkGpuLighting.AutoSize = true;
         pacing.Controls.Add(_chkGpuLighting);
-        AddHelp(pacing, "Offloads lighting composition to a GPU shader. Turn it on before launching Terraria; a restart is required to activate.", 34, 192, 548, 32);
+        AddHelp(pacing, "Moves dynamic lighting (torches, weapons, projectiles) from CPU to GPU for big FPS gains. Restart Terraria to apply.", 34, 192, 548, 32);
 
-        _chkDxvk.Text = "Enable DXVK (Direct3D 9 → Vulkan; restart Terraria)";
+        _chkDxvk.Text = "Use Vulkan renderer via DXVK (optional; restart Terraria)";
         _chkDxvk.Location = new Point(14, 234);
         _chkDxvk.AutoSize = true;
         pacing.Controls.Add(_chkDxvk);
-        AddHelp(pacing, @"Requires Vulkan support. Copy the official DXVK x32/d3d9.dll to %LocalAppData%\TerrariaFpsUnlocker\dxvk\d3d9.dll", 34, 256, 548, 34);
+        AddHelp(pacing, @"Can boost FPS on some AMD/Intel GPUs (requires Vulkan). Copy official DXVK x32/d3d9.dll to %LocalAppData%\TerrariaFpsUnlocker\dxvk\d3d9.dll", 34, 256, 548, 34);
 
-        _chkEnableProfiler.Text = "Enable Frame Profiler (diagnostics)";
+        _chkEnableProfiler.Text = "Record performance stats (for troubleshooting)";
         _chkEnableProfiler.Location = new Point(14, 298);
         _chkEnableProfiler.AutoSize = true;
         pacing.Controls.Add(_chkEnableProfiler);
-        AddHelp(pacing, "Writes pass timings to profiler.csv and stub.log. Turn it on before launching Terraria to install profiling hooks.", 34, 320, 548, 34);
+        AddHelp(pacing, "Saves frame timing details to profiler.csv and stub.log. Turn on before launching Terraria.", 34, 320, 548, 34);
         page.Controls.Add(pacing);
 
         return page;
@@ -573,23 +573,23 @@ public sealed class SettingsForm : Form
             "Opt-in rendering features under active testing. They may cause visual glitches or lower performance.");
 
         GroupBox experiments = CreateGroup("Experimental options", PageTop, 226);
-        _chkVSync.Text = "Use VSync (sync to monitor refresh rate)";
+        _chkVSync.Text = "Use VSync (match monitor refresh rate)";
         _chkVSync.Location = new Point(14, 24);
         _chkVSync.AutoSize = true;
         experiments.Controls.Add(_chkVSync);
-        AddHelp(experiments, "VSync is on by default. Turn it off and restart Terraria to render above your monitor's refresh rate. May cause screen tearing and higher GPU usage.", 34, 46, 548, 32);
+        AddHelp(experiments, "On by default to prevent screen tearing. Turn off and restart Terraria to unlock FPS above your monitor's refresh rate.", 34, 46, 548, 32);
 
-        _chkTileScratch.Text = "Reuse tile drawing scratch (Color lighting)";
+        _chkTileScratch.Text = "Reduce memory stutter during world redraws (Color lighting)";
         _chkTileScratch.Location = new Point(14, 90);
         _chkTileScratch.AutoSize = true;
         experiments.Controls.Add(_chkTileScratch);
-        AddHelp(experiments, "Reduces temporary allocations during tile redraws. Applies live while Color lighting is active.", 34, 112, 548, 30);
+        AddHelp(experiments, "Reuses temporary memory when drawing tiles to cut micro-stutters. Applies immediately while Color lighting is active.", 34, 112, 548, 30);
 
-        _chkNineSliceBatch.Text = "Batch nine-slice tiles (Color lighting)";
+        _chkNineSliceBatch.Text = "Faster framed block drawing (Color lighting)";
         _chkNineSliceBatch.Location = new Point(14, 154);
         _chkNineSliceBatch.AutoSize = true;
         experiments.Controls.Add(_chkNineSliceBatch);
-        AddHelp(experiments, "Queues nine-slice tile geometry together. Applies live while Color lighting is active.", 34, 176, 548, 30);
+        AddHelp(experiments, "Groups similar framed tiles together when drawing. Applies immediately while Color lighting is active.", 34, 176, 548, 30);
         page.Controls.Add(experiments);
 
         var resetExperimental = new Button
