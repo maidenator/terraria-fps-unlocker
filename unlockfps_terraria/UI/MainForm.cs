@@ -195,13 +195,14 @@ internal sealed class MainForm : Form
         {
             Text = "DXVK (Vulkan)",
             Location = new Point(182, y),
-            AutoSize = true
+            AutoSize = true,
+            Visible = !GpuDetector.IsNvidiaGpu() || _configService.Config.EnableDxvk
         };
         _chkDxvk.CheckedChanged += OnDxvkChanged;
         Controls.Add(_chkDxvk);
         _toolTip.SetToolTip(
             _chkDxvk,
-            @"Use Vulkan renderer via DXVK (suggested for non-NVIDIA graphics cards). Place official x32/d3d9.dll in %LocalAppData%\TerrariaFpsUnlocker\dxvk\ and restart Terraria.");
+            @"Use Vulkan renderer via DXVK (suggested for non-NVIDIA GPUs; use Borderless Window). Place official x32/d3d9.dll in %LocalAppData%\TerrariaFpsUnlocker\dxvk\ and restart Terraria.");
 
         y += 28;
 
@@ -390,6 +391,7 @@ internal sealed class MainForm : Form
 #endif
             _chkPerfTweaks.Checked = cfg.EnableRtStagger && cfg.RtSliceCount > 0 && cfg.EnableGpuLighting;
             _chkDxvk.Checked = cfg.EnableDxvk;
+            _chkDxvk.Visible = !GpuDetector.IsNvidiaGpu() || cfg.EnableDxvk;
 
             _lblGamePath.Text = GameLocatorService.IsValidGamePath(cfg.GamePath)
                 ? $"Game: {cfg.GamePath}"

@@ -157,10 +157,21 @@ public sealed class SettingsForm : Form
         _nudRtSlice = new NumericUpDown { Location = new Point(342, 177), Size = new Size(52, 23), Minimum = 0, Maximum = 16 };
 
         _chkGpuLighting = new CheckBox { Text = "Hardware-accelerated lighting (Color lighting; restart)", Location = new Point(12, 208), AutoSize = true };
-        _chkDxvk = new CheckBox { Text = "Use Vulkan renderer via DXVK (optional; restart Terraria)", Location = new Point(12, 236), AutoSize = true };
+
+        bool showDxvk = !GpuDetector.IsNvidiaGpu() || _configService.Config.EnableDxvk;
+        int nextY = 236;
+        _chkDxvk = new CheckBox
+        {
+            Text = "Use Vulkan renderer via DXVK (optional; Borderless Window)",
+            Location = new Point(12, nextY),
+            AutoSize = true,
+            Visible = showDxvk
+        };
+        if (showDxvk) nextY += 28;
 #if EXPERIMENTAL
-        _chkVSync = new CheckBox { Text = "Use VSync (match monitor refresh rate; restart Terraria)", Location = new Point(12, 264), AutoSize = true };
+        _chkVSync = new CheckBox { Text = "Use VSync (match monitor refresh rate; restart Terraria)", Location = new Point(12, nextY), AutoSize = true };
         tabEngine.Controls.Add(_chkVSync);
+        nextY += 34;
         var trials = new TabPage("Experimental");
         var warning = new Label { Text = "These rendering options may cause glitches or lower performance. Both are off by default.", Location = new(12, 16), Size = new(398, 44) };
         _chkTileScratch = new CheckBox { Text = "Reduce memory stutter during world redraws (Color)", Location = new Point(12, 70), AutoSize = true };
@@ -173,13 +184,19 @@ public sealed class SettingsForm : Form
             _chkVSync.Checked = true;
         };
         trials.Controls.AddRange([warning, _chkTileScratch, _chkNineSliceBatch, reset]);
+#else
+        nextY += 6;
 #endif
         var lblNote = new Label
         {
-            Text = AppVersion.Experimental
-                ? "Turn off VSync and select Uncapped to render above your refresh rate. For DXVK, place official x32/d3d9.dll in %LocalAppData%\\TerrariaFpsUnlocker\\dxvk\\."
-                : "Interpolation keeps Terraria's 60 TPS logic. For DXVK, place official x32/d3d9.dll in %LocalAppData%\\TerrariaFpsUnlocker\\dxvk\\. Game files are never modified.",
-            Location = new Point(12, AppVersion.Experimental ? 298 : 270),
+            Text = showDxvk
+                ? (AppVersion.Experimental
+                    ? "Turn off VSync and select Uncapped to render above your refresh rate. For DXVK, use Borderless Window and place x32/d3d9.dll in %LocalAppData%\\TerrariaFpsUnlocker\\dxvk\\."
+                    : "Interpolation keeps Terraria's 60 TPS logic. For DXVK, use Borderless Window and place x32/d3d9.dll in %LocalAppData%\\TerrariaFpsUnlocker\\dxvk\\. Game files are never modified.")
+                : (AppVersion.Experimental
+                    ? "Turn off VSync and select Uncapped to render above your refresh rate. This may cause screen tearing and higher GPU usage."
+                    : "Interpolation keeps Terraria's 60 TPS logic and native VSync. Color lighting runs at a 15 Hz cadence. Game files are never modified."),
+            Location = new Point(12, nextY),
             Size = new Size(404, 88),
             ForeColor = SystemColors.GrayText
         };
