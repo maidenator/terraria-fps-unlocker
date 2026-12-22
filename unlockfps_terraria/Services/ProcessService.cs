@@ -428,7 +428,10 @@ public sealed class ProcessService : IDisposable
 #endif
             "--profiler", cfg.EnableProfiler ? "1" : "0",
             "--tile-scratch", cfg.EnableTileScratch ? "1" : "0",
-            "--nine-slice-batch", cfg.EnableNineSliceBatch ? "1" : "0"
+            "--nine-slice-batch", cfg.EnableNineSliceBatch ? "1" : "0",
+            "--rt-stagger", cfg.EnableRtStagger ? "1" : "0",
+            "--rt-slice", cfg.RtSliceCount.ToString(CultureInfo.InvariantCulture),
+            "--gpu-light", cfg.EnableGpuLighting ? "1" : "0"
         };
 
         if (!string.IsNullOrWhiteSpace(cfg.AdditionalCommandLine))

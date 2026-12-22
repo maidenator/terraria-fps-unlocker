@@ -52,7 +52,7 @@ internal sealed class MainForm : Form
         Icon appIcon = AppIconFactory.CreateAppIcon();
         Icon = appIcon;
 
-        Text = AppVersion.Experimental ? "Terraria FPS Unlocker — Experimental" : "Terraria FPS Unlocker";
+        Text = $"Terraria FPS Unlocker v{AppVersion.Display}";
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -691,7 +691,8 @@ internal sealed class MainForm : Form
             $"Config: targetFps={cfg.EffectiveConfiguredFps} uncapped={cfg.UncappedFps} " +
             $"powersave={cfg.UsePowerSave}({cfg.PowerSaveFps}) interp={cfg.EnableInterpolation} " +
             $"entities={cfg.InterpolateEntities} gore={cfg.InterpolateGore} frameskipOff={cfg.ForceFrameSkipOff} " +
-            $"profiler={cfg.EnableProfiler} tileScratch={cfg.EnableTileScratch} nineSliceBatch={cfg.EnableNineSliceBatch} priority={cfg.Priority}");
+            $"profiler={cfg.EnableProfiler} tileScratch={cfg.EnableTileScratch} nineSliceBatch={cfg.EnableNineSliceBatch} " +
+            $"rtStagger={cfg.EnableRtStagger} rtSlice={cfg.RtSliceCount} gpuLight={cfg.EnableGpuLighting} priority={cfg.Priority}");
         sb.AppendLine($"Stub log: {_processService.StubLogPath}");
         sb.AppendLine($"Profiler CSV: {_processService.ProfilerCsvPath}");
         sb.AppendLine("--- stub log (last 80 lines) ---");

@@ -46,7 +46,7 @@
 - **OS**: Windows 10 / 11 (x64)
 - **Game**: Vanilla Terraria (Steam or GOG, tested on Terraria **1.4.6.2**)
 - **Runtimes**:
-  - [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (to run `unlockfps_terraria.exe`)
+  - [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (to run `unlockfps_terraria_v<version>.exe`)
   - .NET Framework 4.8 & XNA Framework 4.0 Redistributable (installed automatically by Steam when running Terraria once; the launcher will detect missing XNA 4.0 and offer to run `xnafx40_redist.msi` from your game folder)
 - **To build from source**: .NET 8 SDK (or newer)
 
@@ -54,13 +54,15 @@
 
 ## Quick Start
 
-1. Download the latest **`unlockfps_terraria.exe`** from the **Releases** page and place it in its own folder (settings are stored in `%LocalAppData%\TerrariaFpsUnlocker\fps_config.json`).
+1. Download the latest **`unlockfps_terraria_v<version>.exe`** from the **Releases** page and place it in its own folder (settings are stored in `%LocalAppData%\TerrariaFpsUnlocker\fps_config.json`).
 2. Make sure **Steam** is running in the background if you use the Steam version of Terraria.
-3. Run **`unlockfps_terraria.exe`**.
+3. Run **`unlockfps_terraria_v<version>.exe`**.
    - On first run, the launcher auto-detects `Terraria.exe` (or prompts you to browse to it).
    - If you get a Windows SmartScreen prompt, click **More info → Run anyway** (the binary is unsigned).
 4. Pick your target FPS (or **Uncapped**).
 5. Click **Start Game**.
+
+The unversioned `unlockfps_terraria.exe` release asset is an identical copy for existing updaters. The SHA-256 checksum applies to both files. In-place updates preserve the installed filename so shortcuts keep working; the window title shows the running version.
 
 > **Tip:** Set Terraria's in-game **Lighting** option to **Color** to benefit from the 15 Hz lighting cadence for maximum FPS above 60, and keep **Frame Skip** set to **Off**. **Uncapped** removes the launcher limit, but native VSync can still limit rendering to the monitor refresh rate.
 
@@ -80,7 +82,7 @@
 
 ## How It Works
 
-1. `unlockfps_terraria.exe` extracts the embedded `TerrariaFpsStub.exe` (x86, `.NET 4.8`, stamped with `LARGEADDRESSAWARE` to match `Terraria.exe`'s 4 GB virtual address space) and `0Harmony.dll` to `%LocalAppData%\TerrariaFpsUnlocker\runtime\<version>\`.
+1. `unlockfps_terraria_v<version>.exe` extracts the embedded `TerrariaFpsStub.exe` (x86, `.NET 4.8`, stamped with `LARGEADDRESSAWARE` to match `Terraria.exe`'s 4 GB virtual address space) and `0Harmony.dll` to `%LocalAppData%\TerrariaFpsUnlocker\runtime\<version>\`.
 2. `TerrariaFpsStub.exe` creates a child `AppDomain` with `ApplicationBase` set to your Terraria folder, registers `AssemblyResolve` for Terraria's embedded libraries (`ReLogic`, `Newtonsoft.Json`, `Steamworks.NET`, etc.), and pre-installs a single Harmony prefix on `Microsoft.Xna.Framework.Game.BeginRun()`.
 3. When `Game.BeginRun()` fires (after `Program.SavePath`, `Terraria.Main..cctor()`, `GraphicsDevice` creation, and `Main.Initialize()` have all completed), the stub installs:
    - `Main.Update` prefix to force `FrameSkipMode.Off` (if enabled) and refresh mouse coordinates on skipped ticks.
@@ -96,13 +98,13 @@
 Build.cmd
 ```
 
-This builds `TerrariaFpsStub` (`net48`, `x86`, `Release`, `LARGEADDRESSAWARE`), embeds it and `0Harmony.dll` into `unlockfps_terraria`, and publishes a single-file launcher to `.\out\unlockfps_terraria.exe`.
+This builds `TerrariaFpsStub` (`net48`, `x86`, `Release`, `LARGEADDRESSAWARE`), embeds it and `0Harmony.dll` into `unlockfps_terraria`, and publishes a single-file launcher to `.\out\unlockfps_terraria_v<version>.exe`.
 
 To stamp a release version (used by the release workflow):
 
 ```cmd
 Build.cmd 1.2.3 1.2.3.0
-rem Or build a trial instead (same output path):
+rem Or build a trial with its own filename:
 Build.cmd 1.2.3-experimental.1 1.2.3.0
 ```
 
@@ -131,7 +133,7 @@ Versions follow [Semantic Versioning](https://semver.org/) and default to `<Vers
 
 1. For a trial, tag `vMAJOR.MINOR.PATCH-experimental.N` on `dev` (for example, `v1.3.0-experimental.1`). Use a base version newer than the current stable release. Only positive, unpadded revision numbers up to nine digits are accepted.
 2. For stable, merge validated changes to `main` and tag `vMAJOR.MINOR.PATCH`. Push the selected tag. The numbered suffix enables `EXPERIMENTAL` in both projects; a normal build excludes the trial hooks.
-3. The Release workflow runs the tests, builds `unlockfps_terraria.exe` and the embedded stub with the tag's version, writes `SHA256SUMS.txt`, and publishes the GitHub Release (prerelease tags are marked as prereleases).
+3. The Release workflow runs the tests, builds `unlockfps_terraria_v<version>.exe` and the embedded stub with the tag's version, writes `SHA256SUMS.txt`, and publishes the GitHub Release (prerelease tags are marked as prereleases).
 
 ---
 

@@ -76,7 +76,8 @@ namespace TerrariaFpsStub
                     options.DisableVSync,
                     options.EnableProfiler,
                     options.EnableTileScratch,
-                    options.EnableNineSliceBatch);
+                    options.EnableNineSliceBatch,
+                    args);
 
                 int exitCode = terrariaDomain.ExecuteAssembly(options.GamePath, options.GameArgs);
 
@@ -114,7 +115,7 @@ namespace TerrariaFpsStub
             }
         }
 
-        private static void TerminateSelf(int exitCode)
+        internal static void TerminateSelf(int exitCode)
         {
             // Managed shutdown can stall while disposing XNA/WinForms/Steamworks resources.
             // TerminateProcess is immediate; Environment.Exit is only a fallback if it fails.
@@ -203,7 +204,8 @@ namespace TerrariaFpsStub
             bool disableVSync,
             bool enableProfiler,
             bool enableTileScratch,
-            bool enableNineSliceBatch)
+            bool enableNineSliceBatch,
+            string[] rawArgs)
         {
             // Append to the log already seeded by the default AppDomain (do not truncate it).
             StubLogger.Initialize(reset: false);
@@ -245,6 +247,8 @@ namespace TerrariaFpsStub
                 _terrariaAssembly = Assembly.LoadFrom(gamePath);
             }
 
+            StubLaunchOptions parsedRaw = rawArgs != null ? StubLaunchOptions.Parse(rawArgs) : null;
+            bool vanillaBaseline = parsedRaw != null && parsedRaw.VanillaBaseline;
             var settings = new RuntimeSettings
             {
                 TargetFps = targetFps,
@@ -256,8 +260,13 @@ namespace TerrariaFpsStub
                 ForceFrameSkipOff = forceFrameSkipOff,
                 DisableVSync = disableVSync,
                 EnableProfiler = enableProfiler,
-                EnableTileScratch = enableTileScratch,
-                EnableNineSliceBatch = enableNineSliceBatch
+                EnableTileScratch = !vanillaBaseline && enableTileScratch,
+                EnableNineSliceBatch = !vanillaBaseline && enableNineSliceBatch,
+                EnableRtStagger = !vanillaBaseline && (parsedRaw == null || parsedRaw.EnableRtStagger),
+                RtSliceCount = !vanillaBaseline && parsedRaw != null ? parsedRaw.RtSliceCount : 0,
+                EnableGpuLighting = !vanillaBaseline && parsedRaw != null && parsedRaw.EnableGpuLighting,
+                VanillaBaseline = vanillaBaseline,
+                Bench = parsedRaw != null ? parsedRaw.Bench : null
             };
 
             _ipcClient = new IpcClient(pipeName, settings);

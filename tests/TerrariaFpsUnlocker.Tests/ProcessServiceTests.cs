@@ -75,6 +75,9 @@ public class ProcessServiceTests
             EnableProfiler = true,
             EnableTileScratch = true,
             EnableNineSliceBatch = true,
+            EnableRtStagger = false,
+            RtSliceCount = 4,
+            EnableGpuLighting = true,
             AdditionalCommandLine = "-skipintro \"my arg\""
         };
 
@@ -90,6 +93,14 @@ public class ProcessServiceTests
         Assert.Equal("1", args[args.IndexOf("--profiler") + 1]);
         Assert.Equal("1", args[args.IndexOf("--tile-scratch") + 1]);
         Assert.Equal("1", args[args.IndexOf("--nine-slice-batch") + 1]);
+        Assert.Equal("0", args[args.IndexOf("--rt-stagger") + 1]);
+        Assert.Equal("4", args[args.IndexOf("--rt-slice") + 1]);
+        Assert.Equal("1", args[args.IndexOf("--gpu-light") + 1]);
+
+        var parsed = TerrariaFpsStub.StubLaunchOptions.Parse(args.ToArray());
+        Assert.False(parsed.EnableRtStagger);
+        Assert.Equal(4, parsed.RtSliceCount);
+        Assert.True(parsed.EnableGpuLighting);
 
         int separator = args.IndexOf("--");
         Assert.True(separator > 0);

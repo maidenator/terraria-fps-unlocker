@@ -28,9 +28,7 @@ public sealed class AboutForm : Form
 
         Controls.Add(new Label
         {
-            Text = "Non-destructive runtime FPS unlocker & 60 TPS interpolation launcher for Vanilla Terraria (Steam / GOG).\n\n" +
-                   "Launcher architecture inspired by 34736384/genshin-fps-unlock.\n" +
-                   "Interpolation & lighting cadence inspired by Yukurotei/TerrariaHighFPS.\n\n" +
+            Text = "Non-destructive runtime FPS unlocker & 60 TPS interpolation launcher for Vanilla Terraria.\n\n" +
                    "License: MIT",
             Location = new Point(16, 48),
             Size = new Size(348, 96)

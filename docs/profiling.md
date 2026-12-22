@@ -1,5 +1,8 @@
 # Tile redraw investigation
 
+For the current Hardmode draw-coverage trial and its capture sequence, see
+[Hardmode grouped-profiler trial](hardmode-profiler-trial.md).
+
 ## Capture a repeatable baseline
 
 Enable **Frame Profiler** under Settings → Terraria Engine and use the rebuilt

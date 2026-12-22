@@ -162,6 +162,18 @@ namespace TerrariaFpsStub
                         if (IpcProtocol.TryParseBool(val, out bool nineSliceBatch))
                             _settings.EnableNineSliceBatch = nineSliceBatch;
                         break;
+                    case "rt_stagger":
+                        if (IpcProtocol.TryParseBool(val, out bool rtStagger))
+                            _settings.EnableRtStagger = rtStagger;
+                        break;
+                    case "rt_slice":
+                        if (int.TryParse(val, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int rtSlice))
+                            _settings.RtSliceCount = Math.Max(0, Math.Min(16, rtSlice));
+                        break;
+                    case "gpu_light":
+                        if (IpcProtocol.TryParseBool(val, out bool gpuLight))
+                            _settings.EnableGpuLighting = gpuLight;
+                        break;
                 }
             });
         }

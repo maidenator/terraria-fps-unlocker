@@ -16,17 +16,9 @@ if errorlevel 1 (
 
 echo.
 echo === Publishing unlockfps_terraria (net8.0-windows, Release) ===
-if exist out\unlockfps_terraria.exe (
-    del /f /q out\unlockfps_terraria.exe
-    if exist out\unlockfps_terraria.exe (
-        echo ERROR: out\unlockfps_terraria.exe is in use. Close the running launcher and try again.
-        exit /b 1
-    )
-)
-if exist out\unlockfps_terraria.pdb del /f /q out\unlockfps_terraria.pdb
 dotnet publish unlockfps_terraria\unlockfps_terraria.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o out %VERSION_ARGS%
 if errorlevel 1 exit /b 1
 
 echo.
-echo === Build complete. Output in .\out\unlockfps_terraria.exe ===
+echo === Build complete. Versioned launcher in .\out ===
 endlocal

@@ -66,7 +66,15 @@ public sealed class ConfigServiceTests : IDisposable
         Config? notified = null;
         service.ConfigChanged += cfg => notified = cfg;
 
-        service.Update(c => { c.FPSTarget = 240; c.EnableTileScratch = true; c.EnableNineSliceBatch = true; });
+        service.Update(c =>
+        {
+            c.FPSTarget = 240;
+            c.EnableTileScratch = true;
+            c.EnableNineSliceBatch = true;
+            c.EnableRtStagger = false;
+            c.RtSliceCount = 4;
+            c.EnableGpuLighting = true;
+        });
 
         Assert.NotNull(notified);
         Assert.Equal(240, notified!.FPSTarget);
@@ -78,6 +86,9 @@ public sealed class ConfigServiceTests : IDisposable
         Assert.Equal(240, reloaded.Config.FPSTarget);
         Assert.True(reloaded.Config.EnableTileScratch);
         Assert.True(reloaded.Config.EnableNineSliceBatch);
+        Assert.False(reloaded.Config.EnableRtStagger);
+        Assert.Equal(4, reloaded.Config.RtSliceCount);
+        Assert.True(reloaded.Config.EnableGpuLighting);
     }
 
     [Fact]

@@ -29,6 +29,11 @@
     <Compile Include="..\..\TerrariaFpsStub\InterpolationEngine.cs" Link="Stub\InterpolationEngine.cs" />
     <Compile Include="..\..\TerrariaFpsStub\RuntimeSettings.cs" Link="Stub\RuntimeSettings.cs" />
     <Compile Include="..\..\TerrariaFpsStub\TickRateCounter.cs" Link="Stub\TickRateCounter.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\FramePacer.cs" Link="Stub\FramePacer.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\BenchmarkStats.cs" Link="Stub\BenchmarkStats.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\RenderTargetScheduler.cs" Link="Stub\RenderTargetScheduler.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\GpuLightingMath.cs" Link="Stub\GpuLightingMath.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\GcLatencyController.cs" Link="Stub\GcLatencyController.cs" />
     <Compile Include="..\..\TerrariaFpsStub\FrameProfiler.cs" Link="Stub\FrameProfiler.cs" />
     <Compile Include="..\..\TerrariaFpsStub\GroupedDrawHooks.cs" Link="Stub\GroupedDrawHooks.cs" />
     <Compile Include="..\..\TerrariaFpsStub\TileDrawScratchPool.cs" Link="Stub\TileDrawScratchPool.cs" />

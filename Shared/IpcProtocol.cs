@@ -21,6 +21,9 @@ namespace TerrariaFpsShared
         public bool EnableProfiler;
         public bool EnableTileScratch;
         public bool EnableNineSliceBatch;
+        public bool EnableRtStagger = true;
+        public int RtSliceCount;
+        public bool EnableGpuLighting;
     }
 
     public sealed class IpcTelemetryMessage
@@ -43,7 +46,7 @@ namespace TerrariaFpsShared
             if (msg == null) throw new ArgumentNullException(nameof(msg));
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "CONFIG|v={0}|fps={1}|powersave={2}|powersavefps={3}|interp={4}|interp_ent={5}|interp_gore={6}|frameskip_off={7}|profiler={8}|tile_scratch={9}|nine_slice_batch={10}",
+                "CONFIG|v={0}|fps={1}|powersave={2}|powersavefps={3}|interp={4}|interp_ent={5}|interp_gore={6}|frameskip_off={7}|profiler={8}|tile_scratch={9}|nine_slice_batch={10}|rt_stagger={11}|rt_slice={12}|gpu_light={13}",
                 Version,
                 msg.Fps,
                 msg.PowerSave ? 1 : 0,
@@ -54,7 +57,10 @@ namespace TerrariaFpsShared
                 msg.FrameSkipOff ? 1 : 0,
                 msg.EnableProfiler ? 1 : 0,
                 msg.EnableTileScratch ? 1 : 0,
-                msg.EnableNineSliceBatch ? 1 : 0);
+                msg.EnableNineSliceBatch ? 1 : 0,
+                msg.EnableRtStagger ? 1 : 0,
+                msg.RtSliceCount,
+                msg.EnableGpuLighting ? 1 : 0);
         }
 
         public static string BuildTelemetry(IpcTelemetryMessage msg)
