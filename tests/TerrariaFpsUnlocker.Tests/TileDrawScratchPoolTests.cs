@@ -83,7 +83,8 @@ public class TileDrawScratchPoolTests(ITestOutputHelper output)
     public void WarmedPool_RemovesScratchObjectAndArrayAllocations()
     {
         var pool = CreatePool();
-        DrawWithPool();
+        // Warm both initial allocation (_create) and reuse/reset (_reset DynamicMethod) before measuring.
+        for (int warm = 0; warm < 4; warm++) DrawWithPool();
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int draw = 0; draw < 100; draw++) DrawWithPool();
         long pooledBytes = GC.GetAllocatedBytesForCurrentThread() - before;
