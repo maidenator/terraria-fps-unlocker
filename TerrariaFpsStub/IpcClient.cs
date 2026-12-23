@@ -1,3 +1,4 @@
+#nullable disable
 using System;
 using System.IO;
 using System.IO.Pipes;
@@ -67,7 +68,8 @@ namespace TerrariaFpsStub
                                         break; // Pipe closed by launcher
                                     }
 
-                                    HandleCommand(line);
+                                    string changes = HandleCommand(line);
+                                    if (changes != null) StubLogger.Info("Settings: IPC " + changes);
                                     readTask = reader.ReadLineAsync();
                                 }
 
@@ -116,66 +118,57 @@ namespace TerrariaFpsStub
             });
         }
 
-        private void HandleCommand(string line)
+        // Only record recognized, sanitized values. Reconnects resend the entire config.
+        internal string HandleCommand(string line)
         {
+            StringBuilder changes = null;
+            void Record(string text)
+            {
+                if (changes == null) changes = new StringBuilder();
+                else changes.Append("; ");
+                changes.Append(text);
+            }
             IpcProtocol.TryParseConfig(line, (key, val) =>
             {
+                bool Toggle(string name, bool previous)
+                {
+                    if (!IpcProtocol.TryParseBool(val, out bool next))
+                    {
+                        Record($"{name} rejected (invalid boolean)");
+                        return previous;
+                    }
+                    if (next != previous) Record($"{name}: {previous} -> {next}");
+                    return next;
+                }
+                int Number(string name, int previous, int min, int max)
+                {
+                    if (!int.TryParse(val, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int value))
+                    {
+                        Record($"{name} rejected (invalid integer)");
+                        return previous;
+                    }
+                    int next = key == "fps" && value <= 0 ? 0 : Math.Max(min, Math.Min(max, value));
+                    if (next != previous) Record($"{name}: {previous} -> {next}");
+                    return next;
+                }
                 switch (key)
                 {
-                    case "fps":
-                        if (int.TryParse(val, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int fps))
-                            _settings.TargetFps = fps <= 0 ? 0 : Math.Max(30, Math.Min(1000, fps));
-                        break;
-                    case "powersave":
-                        if (IpcProtocol.TryParseBool(val, out bool powerSave))
-                            _settings.PowerSaveEnabled = powerSave;
-                        break;
-                    case "powersavefps":
-                        if (int.TryParse(val, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int psFps))
-                            _settings.PowerSaveFps = Math.Max(10, Math.Min(120, psFps));
-                        break;
-                    case "interp":
-                        if (IpcProtocol.TryParseBool(val, out bool interp))
-                            _settings.EnableInterpolation = interp;
-                        break;
-                    case "interp_ent":
-                        if (IpcProtocol.TryParseBool(val, out bool interpEnt))
-                            _settings.InterpolateEntities = interpEnt;
-                        break;
-                    case "interp_gore":
-                        if (IpcProtocol.TryParseBool(val, out bool interpGore))
-                            _settings.InterpolateGore = interpGore;
-                        break;
-                    case "frameskip_off":
-                        if (IpcProtocol.TryParseBool(val, out bool frameSkipOff))
-                            _settings.ForceFrameSkipOff = frameSkipOff;
-                        break;
-                    case "profiler":
-                        if (IpcProtocol.TryParseBool(val, out bool enableProfiler))
-                            _settings.EnableProfiler = enableProfiler;
-                        break;
-                    case "tile_scratch":
-                        if (IpcProtocol.TryParseBool(val, out bool tileScratch))
-                            _settings.EnableTileScratch = tileScratch;
-                        break;
-                    case "nine_slice_batch":
-                        if (IpcProtocol.TryParseBool(val, out bool nineSliceBatch))
-                            _settings.EnableNineSliceBatch = nineSliceBatch;
-                        break;
-                    case "rt_stagger":
-                        if (IpcProtocol.TryParseBool(val, out bool rtStagger))
-                            _settings.EnableRtStagger = rtStagger;
-                        break;
-                    case "rt_slice":
-                        if (int.TryParse(val, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int rtSlice))
-                            _settings.RtSliceCount = Math.Max(0, Math.Min(16, rtSlice));
-                        break;
-                    case "gpu_light":
-                        if (IpcProtocol.TryParseBool(val, out bool gpuLight))
-                            _settings.EnableGpuLighting = gpuLight;
-                        break;
+                    case "fps": _settings.TargetFps = Number(nameof(_settings.TargetFps), _settings.TargetFps, 30, 1000); break;
+                    case "powersave": _settings.PowerSaveEnabled = Toggle(nameof(_settings.PowerSaveEnabled), _settings.PowerSaveEnabled); break;
+                    case "powersavefps": _settings.PowerSaveFps = Number(nameof(_settings.PowerSaveFps), _settings.PowerSaveFps, 10, 120); break;
+                    case "interp": _settings.EnableInterpolation = Toggle(nameof(_settings.EnableInterpolation), _settings.EnableInterpolation); break;
+                    case "interp_ent": _settings.InterpolateEntities = Toggle(nameof(_settings.InterpolateEntities), _settings.InterpolateEntities); break;
+                    case "interp_gore": _settings.InterpolateGore = Toggle(nameof(_settings.InterpolateGore), _settings.InterpolateGore); break;
+                    case "frameskip_off": _settings.ForceFrameSkipOff = Toggle(nameof(_settings.ForceFrameSkipOff), _settings.ForceFrameSkipOff); break;
+                    case "profiler": _settings.EnableProfiler = Toggle(nameof(_settings.EnableProfiler), _settings.EnableProfiler); break;
+                    case "tile_scratch": _settings.EnableTileScratch = Toggle(nameof(_settings.EnableTileScratch), _settings.EnableTileScratch); break;
+                    case "nine_slice_batch": _settings.EnableNineSliceBatch = Toggle(nameof(_settings.EnableNineSliceBatch), _settings.EnableNineSliceBatch); break;
+                    case "rt_stagger": _settings.EnableRtStagger = Toggle(nameof(_settings.EnableRtStagger), _settings.EnableRtStagger); break;
+                    case "rt_slice": _settings.RtSliceCount = Number(nameof(_settings.RtSliceCount), _settings.RtSliceCount, 0, 16); break;
+                    case "gpu_light": _settings.EnableGpuLighting = Toggle(nameof(_settings.EnableGpuLighting), _settings.EnableGpuLighting); break;
                 }
             });
+            return changes?.ToString();
         }
 
         public void Dispose()

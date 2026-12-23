@@ -1,8 +1,40 @@
 #nullable disable
+using System;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 
 namespace TerrariaFpsStub
 {
+    // WorldSceneLayerTarget.UpdateContent restores targets, zoom and screen geometry
+    // AFTER calling its delegate, not in a finally. Let it unwind normally before
+    // reporting the original exception. One cached callback on the draw thread.
+    internal sealed class LayerDraw
+    {
+        private readonly Action _callback;
+        private Action _draw;
+        private ExceptionDispatchInfo _failure;
+
+        internal LayerDraw() { _callback = Draw; }
+
+        internal void Run(Action<object, Action> update, object layer, Action draw)
+        {
+            if (_draw != null) throw new InvalidOperationException("Nested world layer update.");
+            _draw = draw;
+            try
+            {
+                update(layer, _callback);
+                _failure?.Throw();
+            }
+            finally { _draw = null; _failure = null; }
+        }
+
+        private void Draw()
+        {
+            try { _draw(); }
+            catch (Exception ex) { _failure = ExceptionDispatchInfo.Capture(ex); }
+        }
+    }
+
     // Device callbacks only invalidate work. All resource changes happen on the draw thread.
     internal sealed class GraphicsRecoveryController
     {

@@ -27,6 +27,7 @@
   <ItemGroup>
     <Compile Include="..\..\TerrariaFpsStub\StubLaunchOptions.cs" Link="Stub\StubLaunchOptions.cs" />
     <Compile Include="..\..\TerrariaFpsStub\InterpolationEngine.cs" Link="Stub\InterpolationEngine.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\IpcClient.cs" Link="Stub\IpcClient.cs" />
     <Compile Include="..\..\TerrariaFpsStub\RuntimeSettings.cs" Link="Stub\RuntimeSettings.cs" />
     <Compile Include="..\..\TerrariaFpsStub\TickRateCounter.cs" Link="Stub\TickRateCounter.cs" />
     <Compile Include="..\..\TerrariaFpsStub\FramePacer.cs" Link="Stub\FramePacer.cs" />

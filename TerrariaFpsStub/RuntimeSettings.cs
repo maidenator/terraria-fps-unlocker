@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 #nullable disable
@@ -9,7 +10,7 @@ namespace TerrariaFpsStub
 {
     /// <summary>
     /// File logger shared across the launcher stub's two AppDomains.
-    /// The first domain resets the log; the game domain appends without truncating.
+    /// The first domain rotates the log; the game domain appends without truncating.
     /// Writes are serialized with a session-local named mutex so both domains can append safely.
     /// </summary>
     internal static class StubLogger
@@ -30,16 +31,54 @@ namespace TerrariaFpsStub
                 string dir = LogDirectory;
                 Directory.CreateDirectory(dir);
                 _logPath = Path.Combine(dir, "stub.log");
-                if (reset)
-                {
-                    File.WriteAllText(
-                        _logPath,
-                        $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] TerrariaFpsStub initialized{Environment.NewLine}");
-                }
+                if (reset) StartSession(_logPath);
             }
             catch
             {
                 _logPath = null;
+            }
+        }
+
+        internal static void StartSession(string path)
+        {
+            // Never truncate the previous session, even if archiving fails. Initialize
+            // leaves logging disabled in that domain and the child can still append.
+            using (var mutex = new Mutex(false, LogMutexName))
+            {
+                try { if (!mutex.WaitOne(1000)) return; }
+                catch (AbandonedMutexException) { }
+                try
+                {
+                    string id = Guid.NewGuid().ToString("N");
+                    var archive = new DirectoryInfo(Path.Combine(Path.GetDirectoryName(path), "logs"));
+                    if (File.Exists(path))
+                    {
+                        archive.Create();
+                        File.Move(path, Path.Combine(archive.FullName, $"stub-{File.GetLastWriteTimeUtc(path):yyyyMMdd-HHmmssfff}-{id}.log"));
+                    }
+                    using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+                    using (var writer = new StreamWriter(stream))
+                        writer.WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] TerrariaFpsStub initialized session={id}");
+
+                    if (!archive.Exists) return;
+                    var files = archive.GetFiles("stub-*.log");
+                    Array.Sort(files, (a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+                    long bytes = 0;
+                    for (int i = 0, kept = 0; i < files.Length; i++)
+                    {
+                        var file = files[i];
+                        if (!Regex.IsMatch(file.Name, @"^stub-[0-9]{8}-[0-9]{9}-[0-9a-f]{32}\.log$")) continue;
+                        bytes += file.Length;
+                        // Always retain the most recent evidence, even for an oversized log.
+                        if (++kept > 10 || (kept > 1 && bytes > 25L * 1024 * 1024))
+                        {
+                            try { file.Delete(); }
+                            catch (IOException) { }
+                            catch (UnauthorizedAccessException) { }
+                        }
+                    }
+                }
+                finally { mutex.ReleaseMutex(); }
             }
         }
 
@@ -100,6 +139,7 @@ namespace TerrariaFpsStub
 
     internal sealed class RuntimeSettings
     {
+        public int ResolutionWidth, ResolutionHeight;
         public volatile int TargetFps = 144;
         public volatile bool PowerSaveEnabled = true;
         public volatile int PowerSaveFps = 30;
@@ -135,6 +175,15 @@ namespace TerrariaFpsStub
         {
             get => Volatile.Read(ref _currentUpdateTps);
             set => Volatile.Write(ref _currentUpdateTps, value);
+        }
+
+        internal string DescribeSettings()
+        {
+            return $"Settings: launch requests Resolution={(ResolutionWidth > 0 ? $"{ResolutionWidth}x{ResolutionHeight}" : "Terraria")} TargetFps={TargetFps} PowerSaveEnabled={PowerSaveEnabled} PowerSaveFps={PowerSaveFps} " +
+                $"DisableVSync={DisableVSync} ForceFrameSkipOff={ForceFrameSkipOff} EnableInterpolation={EnableInterpolation} " +
+                $"InterpolateEntities={InterpolateEntities} InterpolateGore={InterpolateGore} EnableProfiler={EnableProfiler} " +
+                $"EnableTileScratch={EnableTileScratch} EnableNineSliceBatch={EnableNineSliceBatch} EnableRtStagger={EnableRtStagger} " +
+                $"RtSliceCount={RtSliceCount} EnableGpuLighting={EnableGpuLighting} VanillaBaseline={VanillaBaseline} Benchmark={Bench?.Enabled == true}";
         }
 
         public int GetEffectiveTargetFps()

@@ -91,6 +91,8 @@ namespace TerrariaFpsStub
         private static Func<object, bool> _isPartiallyOffscreen;
         private static Action<object, Action> _updateContent;
         private static Action _lastPass;
+        private static int _loggedFailures;
+        private static readonly LayerDraw _layerDraw = new LayerDraw();
 
         private static Func<object, object> _getWslTarget;
         private static Action<object, object, float, float> _commitWslTarget;
@@ -335,16 +337,15 @@ namespace TerrariaFpsStub
 
             try
             {
+                _lastPass = null;
                 if (!ReferenceEquals(_boundMain, __instance))
                     BindMainActions(__instance);
 
-                _lastPass = null;
                 var recovery = GraphicsDeviceHooks.Recovery;
                 recovery.ObserveLayer(_getTileTarget());
-                if (!GraphicsDeviceHooks.Ready)
+                if (!GraphicsDeviceHooks.CanRedraw())
                 {
-                    recovery.Invalidate();
-                    GraphicsDeviceHooks.Abort();
+                    Reset();
                     return false;
                 }
                 if (recovery.Disabled && !recovery.Stale && !recovery.Validating) return true;
@@ -356,6 +357,7 @@ namespace TerrariaFpsStub
                     DropBuffers(_tileSliceState, _getTileTarget());
                     DropBuffers(_tile2SliceState, _getTile2Target());
                     DropBuffers(_wallSliceState, _getWallTarget());
+                    GraphicsDeviceHooks.ClearWorldTextures();
                     GpuLightingHooks.InvalidateGraphics();
                     WaterOptimizationHooks.Reset();
                     ScreenPassOptimizationHooks.Reset();
@@ -461,8 +463,13 @@ namespace TerrariaFpsStub
             catch (Exception ex)
             {
                 var recovery = GraphicsDeviceHooks.Recovery;
-                if (!recovery.Stale && !recovery.Disabled)
-                    StubLogger.Error($"RtStagger: interrupted world redraw (rebuild={recovery.Rebuilding}, pass={_lastPass?.Method.Name ?? "entry"}, focused={_settings.IsGameFocused}); abandoning frame", ex);
+                if (_loggedFailures < 10)
+                {
+                    _loggedFailures++;
+                    StubLogger.Error($"RtStagger: interrupted world redraw (Reduce stutter while moving / EnableRtStagger, pass={_lastPass?.Method.Name ?? "entry"}, " +
+                        $"RtSliceCount={_settings.RtSliceCount}, tileSlice={_tileSliceState.SliceIndex}, wallSlice={_wallSliceState.SliceIndex}, nonSolidSlice={_tile2SliceState.SliceIndex}); " +
+                        TerrariaHooks.FailureContext(), ex);
+                }
                 Reset();
                 GraphicsDeviceHooks.Abort();
                 if (!recovery.Stale) recovery.Failed();
@@ -492,7 +499,7 @@ namespace TerrariaFpsStub
         private static void UpdateLayer(object layer, Action draw)
         {
             _lastPass = draw;
-            _updateContent(layer, draw);
+            _layerDraw.Run(_updateContent, layer, draw);
             // Terraria can catch errors internally. Do not enter the next pass with
             // a leaked batch even when UpdateContent returned normally.
             CheckPass();

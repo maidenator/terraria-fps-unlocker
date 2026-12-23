@@ -164,6 +164,19 @@ public class ProcessServiceTests
         Assert.Equal(uncapped ? 0 : 240, options.TargetFps);
     }
 
+    [Theory]
+    [InlineData(true, 1920, 1080, true)]
+    [InlineData(false, 1920, 1080, false)]
+    [InlineData(true, 1920, 0, false)]
+    public void CustomResolutionReachesStubOnlyWhenEnabledAndValid(bool enabled, int width, int height, bool applied)
+    {
+        var cfg = new Config { UseCustomRes = enabled, CustomResX = width, CustomResY = height, AdditionalCommandLine = "-skipintro" };
+        var options = TerrariaFpsStub.StubLaunchOptions.Parse(ProcessService.BuildStubArgumentList(cfg, "pipe").ToArray());
+        Assert.Equal(applied ? width : 0, options.ResolutionWidth);
+        Assert.Equal(applied ? height : 0, options.ResolutionHeight);
+        Assert.Equal(new[] { "-skipintro" }, options.GameArgs);
+    }
+
     [Fact]
     public void BuildStubArgumentList_UsesZeroForUncappedFps()
     {

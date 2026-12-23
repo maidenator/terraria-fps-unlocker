@@ -504,6 +504,12 @@ public sealed class ProcessService : IDisposable
             "--gpu-light", cfg.EnableGpuLighting ? "1" : "0"
         };
 
+        if (cfg.UseCustomRes)
+        {
+            args.Add("--resolution");
+            args.Add(FormattableString.Invariant($"{cfg.CustomResX}x{cfg.CustomResY}"));
+        }
+
         if (!string.IsNullOrWhiteSpace(cfg.AdditionalCommandLine))
         {
             args.Add("--");

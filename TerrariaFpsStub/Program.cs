@@ -105,7 +105,11 @@ namespace TerrariaFpsStub
         {
             if (string.IsNullOrEmpty(stubDir)) return;
             string localD3d9 = Path.Combine(stubDir, "d3d9.dll");
-            if (!File.Exists(localD3d9)) return;
+            if (!File.Exists(localD3d9))
+            {
+                StubLogger.Info("DXVK: no staged DLL; using system D3D9.");
+                return;
+            }
 
             IntPtr handle = LoadLibrary(localD3d9);
             if (handle != IntPtr.Zero)
@@ -273,6 +277,8 @@ namespace TerrariaFpsStub
             bool vanillaBaseline = parsedRaw != null && parsedRaw.VanillaBaseline;
             var settings = new RuntimeSettings
             {
+                ResolutionWidth = parsedRaw?.ResolutionWidth ?? 0,
+                ResolutionHeight = parsedRaw?.ResolutionHeight ?? 0,
                 TargetFps = targetFps,
                 PowerSaveEnabled = powerSaveEnabled,
                 PowerSaveFps = powerSaveFps,
@@ -290,6 +296,15 @@ namespace TerrariaFpsStub
                 VanillaBaseline = vanillaBaseline,
                 Bench = parsedRaw != null ? parsedRaw.Bench : null
             };
+
+            StubLogger.Info(settings.DescribeSettings());
+            try
+            {
+                var cpu = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", "unknown");
+                var build = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber", "unknown");
+                StubLogger.Info($"Environment: Windows build={build} process={IntPtr.Size * 8}-bit CLR={Environment.Version} CPU={cpu} logicalProcessors={Environment.ProcessorCount}");
+            }
+            catch (Exception ex) { StubLogger.Warn("Environment details unavailable: " + ex.Message); }
 
             _ipcClient = new IpcClient(pipeName, settings);
             _ipcClient.Start();

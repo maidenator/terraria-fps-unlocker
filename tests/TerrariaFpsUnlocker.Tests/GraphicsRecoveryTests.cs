@@ -96,10 +96,63 @@ public class GraphicsRecoveryTests
         }
     }
 
+    [Fact]
+    public void LayerFailureAllowsTerrariaToRestoreStateBeforeRethrow()
+    {
+        var scope = new LayerDraw();
+        var error = new NotSupportedException("Reach");
+        bool bound = false;
+        void Update(object layer, Action draw)
+        {
+            bound = true;
+            draw();
+            bound = false;
+        }
+        Assert.Same(error, Assert.Throws<NotSupportedException>(() =>
+            scope.Run(Update, this, () => throw error)));
+        Assert.False(bound);
+        scope.Run(Update, this, () => Assert.True(bound));
+        Assert.False(bound);
+    }
+
+    [Fact]
+    public void SuccessfulLayerCallbacksAllocateNothing()
+    {
+        var scope = new LayerDraw();
+        Action<object, Action> update = (_, draw) => draw();
+        Action pass = () => { };
+        scope.Run(update, this, pass);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++) scope.Run(update, this, pass);
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    private sealed class Slots
+    {
+        private readonly object?[] _slots = { new(), new(), new() };
+        public object? this[int index] { get => _slots[index]; set => _slots[index] = value; }
+    }
     private enum Status { Normal, Lost }
     private sealed class Device
     {
         public Status GraphicsDeviceStatus { get; set; }
+        public Device Adapter => this;
+        public Device[] SupportedDisplayModes => new[] { this };
+        public Device PresentationParameters => this;
+        public Device Viewport => this;
+        public bool IsFullScreen { get; set; }
+        public int BackBufferWidth => 1920;
+        public int BackBufferHeight => 1080;
+        public int Width => BackBufferWidth;
+        public int Height => BackBufferHeight;
+        public Slots Textures { get; } = new();
+        public object? Target;
+        public bool FailRestore;
+        public void SetRenderTarget(object? target)
+        {
+            if (FailRestore) throw new InvalidOperationException();
+            Target = target;
+        }
         public bool IsDisposed => false;
         public event EventHandler<EventArgs>? DeviceResetting, DeviceReset, DeviceLost, Disposing;
         public void StartReset() => DeviceResetting?.Invoke(this, EventArgs.Empty);
@@ -111,13 +164,43 @@ public class GraphicsRecoveryTests
     private sealed class Game
     {
         public static Game instance = new();
+        public static int screenBorderlessPendingResizes;
+        public static (int, int) Resolution;
+        public static void SetResolution(int width, int height) => Resolution = (width, height);
         public static Batch spriteBatch = new();
         public Device GraphicsDevice { get; } = new();
-        public int Drawn;
+        public bool IsActive { get; set; } = true;
+        public int Drawn, Presented;
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void RenderToTargets() { if (GraphicsDeviceHooks.BatchOpen) GraphicsDeviceHooks.Abort(); }
+        public void EndDraw()
+        {
+            if (GraphicsDevice.Target != null) throw new InvalidOperationException("Present with target");
+            Presented++;
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void RenderToTargets()
+        {
+            if (!GraphicsDeviceHooks.CanRedraw()) return;
+            GraphicsDeviceHooks.MarkRendered();
+            if (GraphicsDeviceHooks.BatchOpen) GraphicsDeviceHooks.Abort();
+        }
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void DoDraw() { RenderToTargets(); Drawn++; }
+    }
+
+    [Theory]
+    [InlineData(true, 1920, 1080, true)]
+    [InlineData(true, 1920, 1200, false)]
+    [InlineData(false, 1550, 900, true)]
+    public void LaunchResolutionOverridesSavedModeOnlyWhenSupported(bool fullscreen, int width, int height, bool supported)
+    {
+        var game = new Game();
+        game.GraphicsDevice.IsFullScreen = fullscreen;
+        Game.Resolution = (1680, 1050);
+        Game.screenBorderlessPendingResizes = 1;
+        GraphicsDeviceHooks.ApplyResolution(game, width, height);
+        Assert.Equal(supported ? (width, height) : (1680, 1050), Game.Resolution);
+        Assert.Equal(fullscreen ? 1 : 0, Game.screenBorderlessPendingResizes);
     }
 
     [Fact]
@@ -126,7 +209,17 @@ public class GraphicsRecoveryTests
         var game = Game.instance;
         Assert.True(GraphicsDeviceHooks.Install(new Harmony("test.graphics.recovery"), typeof(Game)));
         GraphicsDeviceHooks.BeginFrame();
+        game.IsActive = false;
+        Assert.True(GraphicsDeviceHooks.CanRedraw()); // healthy windowed rendering
+        GraphicsDeviceHooks.BeginFrame();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++) GraphicsDeviceHooks.BeginFrame();
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        game.GraphicsDevice.IsFullScreen = true;
         game.GraphicsDevice.StartReset();
+        Assert.Contains("fullscreen=True", GraphicsDeviceHooks.Context());
+        Assert.Contains("focused=False", GraphicsDeviceHooks.Context());
+        Assert.Contains("resetting=True", GraphicsDeviceHooks.Context());
         Assert.False(GraphicsDeviceHooks.Ready);
         game.GraphicsDevice.FinishReset();
         Assert.True(GraphicsDeviceHooks.Ready);
@@ -134,20 +227,65 @@ public class GraphicsRecoveryTests
         game.GraphicsDevice.Lose();
         Assert.False(GraphicsDeviceHooks.Ready);
         game.GraphicsDevice.GraphicsDeviceStatus = Status.Normal;
+        var device = game.GraphicsDevice;
+        for (int i = 0; i < 3; ++i)
+        {
+            GraphicsDeviceHooks.BeginFrame();
+            game.DoDraw();
+            game.EndDraw();
+        }
+        Assert.Equal(0, game.Presented);
+        Assert.Equal(0, game.Drawn);
+        Assert.True(GraphicsDeviceHooks.Recovery.Stale);
+        game.IsActive = true;
+        GraphicsDeviceHooks.BeginFrame();
+        Assert.True(GraphicsDeviceHooks.CanRedraw());
+        Assert.True(GraphicsDeviceHooks.Recovery.BeginRecovery());
+        GraphicsDeviceHooks.ClearWorldTextures();
+        Assert.Null(device.Textures[0]);
+        Assert.Null(device.Textures[1]);
+        Assert.NotNull(device.Textures[2]);
+        device.Target = new object();
         Game.spriteBatch.inBeginEndPair = true;
         game.DoDraw();
+        game.EndDraw();
+        Assert.Null(device.Target);
+        Assert.Equal(0, game.Presented);
+        device.Target = new object();
+        device.FailRestore = true;
+        GraphicsDeviceHooks.BeginFrame();
+        game.DoDraw();
+        game.EndDraw();
+        Assert.NotNull(device.Target);
+        Assert.Equal(0, game.Presented);
+        device.FailRestore = false;
+        device.Target = null;
         Assert.True(Game.spriteBatch.inBeginEndPair);
         Assert.Equal(0, game.Drawn);
         Game.spriteBatch.inBeginEndPair = false;
         GraphicsDeviceHooks.BeginFrame();
         game.DoDraw();
+        game.EndDraw();
+        Assert.Equal(1, game.Presented);
         Assert.Equal(1, game.Drawn);
+        GraphicsDeviceHooks.Recovery.Rebuilt();
+        Assert.False(GraphicsDeviceHooks.Recovery.CompleteFrame());
+        Assert.True(GraphicsDeviceHooks.Recovery.CompleteFrame());
+        game.IsActive = false;
+        GraphicsDeviceHooks.BeginFrame();
+        game.DoDraw(); // fullscreen focus loss even without a reset callback
+        game.EndDraw();
+        Assert.True(GraphicsDeviceHooks.Recovery.Stale);
+        Assert.Equal(1, game.Presented);
         game.GraphicsDevice.Dispose();
         Assert.False(GraphicsDeviceHooks.Ready);
         Game.instance = new Game();
         GraphicsDeviceHooks.BeginFrame();
         Assert.True(GraphicsDeviceHooks.Ready);
-        game.GraphicsDevice.StartReset();
+        game.GraphicsDevice.StartReset(); // retired device must not overwrite current diagnostics
+        Assert.Contains("fullscreen=False", GraphicsDeviceHooks.Context());
+        Assert.Contains("focused=True", GraphicsDeviceHooks.Context());
+        Assert.Contains("resetting=False", GraphicsDeviceHooks.Context());
         Assert.True(GraphicsDeviceHooks.Ready);
     }
 }

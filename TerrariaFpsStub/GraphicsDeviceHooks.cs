@@ -1,6 +1,7 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -12,24 +13,120 @@ namespace TerrariaFpsStub
     {
         internal static readonly GraphicsRecoveryController Recovery = new GraphicsRecoveryController();
         private static Func<object> _device;
-        private static Func<bool> _batchOpen, _ready;
+        private static Func<bool> _batchOpen, _ready, _active;
+        private static Action _backbuffer, _clearTextures;
+        private static bool _suspended, _fullscreen = true;
         private static object _current;
-        private static bool _guardInstalled, _rendered;
+        private static string _display = "display=unknown";
+        private static bool? _focus;
+        internal static bool Suspended => _suspended;
+
+        internal static void ObserveFocus(bool active)
+        {
+            if (_focus == active) return;
+            _focus = active;
+            StubLogger.Info(active ? "Window: focused=True" : "Window: focused=False");
+        }
+
+        internal static string Context()
+        {
+            string focus = "unknown", status = "unknown";
+            try { if (_current != null) status = Read(_current, "GraphicsDeviceStatus").ToString(); } catch { }
+            try { if (_active != null) focus = _active().ToString(); } catch { }
+            return $"{_display} focused={focus} device={status} resetting={Recovery.Resetting} stale={Recovery.Stale} rebuilding={Recovery.Rebuilding} validating={Recovery.Validating} suspended={_suspended} fallback={Recovery.Disabled}";
+        }
+
+        private static bool _guardInstalled, _rendered, _monitorWarning;
         internal static bool AbortFrame { get; private set; }
         internal static bool BatchOpen => _batchOpen();
         internal static bool Ready => !Recovery.Resetting && _ready();
 
-        internal static bool Install(Harmony harmony, Type main)
+        // Paint can run without an intervening Update. Read Game.IsActive live rather
+        // than relying on the previous simulation tick's focus sample.
+        internal static bool CanRedraw()
+        {
+            bool active = _active();
+            // A healthy windowed game may still be visible on another monitor.
+            // Only fullscreen loss or a pending transition requires a pause.
+            if (!Ready || (!active && (_fullscreen || _suspended || Recovery.Stale || Recovery.Validating || Recovery.Rebuilding)))
+            {
+                if (!_suspended)
+                {
+                    _suspended = true;
+                    Recovery.Invalidate();
+                    StubLogger.Info($"Graphics: deferring world redraws (focused={active}).");
+                }
+                Abort();
+                return false;
+            }
+            _suspended = false;
+            return true;
+        }
+
+        internal static void ClearWorldTextures() => _clearTextures();
+
+        // The monitor is also useful for vanilla control runs. No rendering patches
+        // are needed just to observe the device and window.
+        internal static void BindMonitor(Type main)
         {
             var instance = Expression.Field(null, main.GetField("instance"));
             var device = Expression.Property(instance, "GraphicsDevice");
+            _active = Expression.Lambda<Func<bool>>(Expression.Property(instance, "IsActive")).Compile();
             _device = Expression.Lambda<Func<object>>(device).Compile();
+        }
+
+        internal static void ApplyResolution(object game, int width, int height)
+        {
+            try
+            {
+                var device = Read(game, "GraphicsDevice");
+                var parameters = Read(device, "PresentationParameters");
+                bool fullscreen = (bool)Read(parameters, "IsFullScreen");
+                StubLogger.Info($"Resolution: requested {width}x{height} fullscreen={fullscreen}");
+                if (fullscreen)
+                {
+                    var modes = (System.Collections.IEnumerable)Read(Read(device, "Adapter"), "SupportedDisplayModes");
+                    if (!modes.Cast<object>().Any(m => (int)Read(m, "Width") == width && (int)Read(m, "Height") == height))
+                    {
+                        StubLogger.Warn("Resolution: unsupported fullscreen mode; keeping Terraria's resolution.");
+                        return;
+                    }
+                }
+
+                var main = game.GetType();
+                var setResolution = main.GetMethod("SetResolution", new[] { typeof(int), typeof(int) });
+                if (setResolution == null) throw new MissingMethodException(main.FullName, "SetResolution");
+                // Pending borderless resizes otherwise substitute the desktop dimensions.
+                if (!fullscreen) main.GetField("screenBorderlessPendingResizes")?.SetValue(null, 0);
+                setResolution.Invoke(null, new object[] { width, height });
+            }
+            catch (Exception ex) { StubLogger.Warn("Resolution override failed: " + ex.GetBaseException().Message); }
+        }
+
+        internal static bool Install(Harmony harmony, Type main)
+        {
+            if (_device == null) BindMonitor(main);
+            var instance = Expression.Field(null, main.GetField("instance"));
+            var device = Expression.Property(instance, "GraphicsDevice");
+            var setTarget = device.Type.GetMethods().Single(m => m.Name == "SetRenderTarget" && m.GetParameters().Length == 1);
+            _backbuffer = Expression.Lambda<Action>(Expression.Call(device, setTarget,
+                Expression.Constant(null, setTarget.GetParameters()[0].ParameterType))).Compile();
+            // Drop stale sprite and lightmap bindings before disposing the old lightmap.
+            // Do not overwrite Terraria's sampler modes (some passes intentionally wrap).
+            var textures = Expression.Property(device, "Textures");
+            var setTexture = textures.Type.GetMethod("set_Item");
+            var empty = Expression.Constant(null, setTexture.GetParameters()[1].ParameterType);
+            _clearTextures = Expression.Lambda<Action>(Expression.Block(
+                Expression.Call(textures, setTexture, Expression.Constant(0), empty),
+                Expression.Call(textures, setTexture, Expression.Constant(1), empty))).Compile();
             var status = Expression.Property(device, "GraphicsDeviceStatus");
             _ready = Expression.Lambda<Func<bool>>(Expression.AndAlso(
                 Expression.Not(Expression.Property(device, "IsDisposed")),
                 Expression.Equal(status, Expression.Constant(Enum.Parse(status.Type, "Normal"))))).Compile();
             var batch = Expression.Field(null, main.GetField("spriteBatch"));
             _batchOpen = Expression.Lambda<Func<bool>>(Expression.Field(batch, "inBeginEndPair")).Compile();
+            harmony.Patch(AccessTools.Method(main, "EndDraw"), prefix:
+                new HarmonyMethod(typeof(GraphicsDeviceHooks), nameof(AllowPresentation)));
             harmony.Patch(AccessTools.Method(main, "DoDraw"), transpiler:
                 new HarmonyMethod(typeof(GraphicsDeviceHooks), nameof(GuardDraw)));
             return _guardInstalled;
@@ -68,9 +165,10 @@ namespace TerrariaFpsStub
         internal static void BeginFrame()
         {
             AbortFrame = _rendered = false;
-            if (!_guardInstalled) return;
+            if (_device == null) return;
             try
             {
+                ObserveFocus(_active());
                 object device = _device();
                 if (ReferenceEquals(device, _current)) return;
                 if (_current != null) Recovery.DeviceChanged(false);
@@ -81,8 +179,19 @@ namespace TerrariaFpsStub
                 type.GetEvent("DeviceLost").AddEventHandler(device, new EventHandler<EventArgs>(Lost));
                 type.GetEvent("Disposing").AddEventHandler(device, new EventHandler<EventArgs>(Disposing));
                 Describe(device, "attached");
+                try
+                {
+                    var adapter = Read(device, "Adapter");
+                    var mode = Read(adapter, "CurrentDisplayMode");
+                    StubLogger.Info($"Graphics: adapter={Read(adapter,"Description")} profile={Read(device,"GraphicsProfile")} displayMode={Read(mode,"Width")}x{Read(mode,"Height")}");
+                }
+                catch (Exception ex) { StubLogger.Warn("Graphics: adapter details unavailable: " + ex.Message); }
             }
-            catch (Exception ex) { StubLogger.Warn("Graphics: device monitoring failed: " + ex.Message); }
+            catch (Exception ex)
+            {
+                if (!_monitorWarning) StubLogger.Warn("Graphics: device monitoring failed: " + ex.Message);
+                _monitorWarning = true;
+            }
         }
 
         private static void Resetting(object sender, EventArgs e) => Changed(sender, "resetting", true);
@@ -102,18 +211,32 @@ namespace TerrariaFpsStub
             try
             {
                 var p = AccessTools.Property(device.GetType(), "PresentationParameters").GetValue(device);
+                _fullscreen = (bool)Read(p, "IsFullScreen");
                 var v = AccessTools.Property(device.GetType(), "Viewport").GetValue(device);
-                StubLogger.Info($"Graphics: {reason} backbuffer={Read(p,"BackBufferWidth")}x{Read(p,"BackBufferHeight")} fullscreen={Read(p,"IsFullScreen")} viewport={Read(v,"Width")}x{Read(v,"Height")}");
+                _display = $"backbuffer={Read(p,"BackBufferWidth")}x{Read(p,"BackBufferHeight")} fullscreen={_fullscreen} viewport={Read(v,"Width")}x{Read(v,"Height")}";
+                try { _display += " interval=" + Read(p, "PresentationInterval"); } catch { }
             }
-            catch { StubLogger.Info("Graphics: " + reason); }
+            catch { _fullscreen = true; _display = "display=unavailable"; }
+            StubLogger.Info($"Graphics: {reason} {Context()}");
         }
         private static object Read(object obj, string name) => obj.GetType().GetProperty(name).GetValue(obj);
 
         private static bool ShouldAbort()
         {
             if (_rendered && Recovery.Stale) AbortFrame = true;
+            if (AbortFrame && _rendered)
+            {
+                // Last resort if target setup or restoration itself failed. Only touch
+                // a live device; never present the incomplete image, even on failure.
+                try { if (Ready) _backbuffer(); }
+                catch (Exception ex) { StubLogger.Warn("Graphics: backbuffer restore failed: " + ex.Message); }
+            }
             return AbortFrame;
         }
+
+        // XNA calls Main.EndDraw even after DoDraw returns early (including WM_PAINT).
+        // The existing EndDraw pacing postfix still runs when Harmony skips the original.
+        private static bool AllowPresentation() => !AbortFrame;
 
         internal static void Abort() => AbortFrame = true;
         internal static void MarkRendered() => _rendered = true;

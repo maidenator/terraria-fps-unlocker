@@ -42,6 +42,7 @@ namespace TerrariaFpsStub
     {
         public string GamePath;
         public string PipeName;
+        public int ResolutionWidth, ResolutionHeight;
         public int TargetFps = 144;
         public bool PowerSaveEnabled = true;
         public int PowerSaveFps = 30;
@@ -98,6 +99,18 @@ namespace TerrariaFpsStub
                         break;
                     case "--pipe":
                         opts.PipeName = v;
+                        i++;
+                        break;
+                    case "--resolution":
+                        var dimensions = v.Split('x');
+                        if (dimensions.Length == 2 &&
+                            int.TryParse(dimensions[0], NumberStyles.None, CultureInfo.InvariantCulture, out int width) &&
+                            int.TryParse(dimensions[1], NumberStyles.None, CultureInfo.InvariantCulture, out int height) &&
+                            width >= 800 && width <= 7680 && height >= 600 && height <= 4320)
+                        {
+                            opts.ResolutionWidth = width;
+                            opts.ResolutionHeight = height;
+                        }
                         i++;
                         break;
                     case "--fps":

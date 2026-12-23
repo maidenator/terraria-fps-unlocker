@@ -15,6 +15,7 @@ internal static class Native
     public const uint WS_SYSMENU = 0x00080000;
     public const uint WS_POPUP = 0x80000000;
 
+    private const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_FRAMECHANGED = 0x0020;
     public const uint SWP_SHOWWINDOW = 0x0040;
@@ -76,7 +77,9 @@ internal static class Native
 
         if (popupBorderless || customRes)
         {
-            SetWindowPos(hwnd, IntPtr.Zero, targetX, targetY, targetW, targetH, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            // Terraria owns the client size. Resizing the decorated outer window would shrink it.
+            uint flags = SWP_NOZORDER | SWP_SHOWWINDOW | (popupBorderless ? SWP_FRAMECHANGED : SWP_NOSIZE);
+            SetWindowPos(hwnd, IntPtr.Zero, targetX, targetY, targetW, targetH, flags);
         }
     }
 }

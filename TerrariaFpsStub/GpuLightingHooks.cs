@@ -94,6 +94,8 @@ namespace TerrariaFpsStub
 
         // Diagnostics
         public static bool Installed => _installed;
+        internal static string RuntimeState => _shaderFailed ? "Failed" : !IsActiveNow ? "Suspended" :
+            _lightEffect == null ? "Pending shader" : "Active";
         public static bool TileTargetIsAlbedo => _tileTargetIsAlbedo;
         public static bool WallTargetIsAlbedo => _wallTargetIsAlbedo;
         public static long LightUploads;
@@ -430,7 +432,7 @@ namespace TerrariaFpsStub
             catch (Exception ex)
             {
                 _shaderFailed = true;
-                StubLogger.Error("GpuLight: runtime shader/LightMap error; disabling GPU lighting", ex);
+                StubLogger.Error("GpuLight: runtime shader/LightMap error; disabling GPU lighting (EnableGpuLighting); " + GraphicsDeviceHooks.Context(), ex);
                 return false;
             }
         }

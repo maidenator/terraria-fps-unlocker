@@ -221,7 +221,18 @@ namespace TerrariaFpsStub
         private static void GameBeginRunPrefix(object __instance)
         {
             if (_mainHooksInstalled) return;
+            // BeginRun follows Terraria's LoadSettings and FullscreenStartup. Apply once,
+            // before installing rendering hooks, so later manual resolution changes still work.
+            if (_settings.ResolutionWidth > 0)
+                GraphicsDeviceHooks.ApplyResolution(__instance, _settings.ResolutionWidth, _settings.ResolutionHeight);
             InstallMainHooks(__instance?.GetType());
+            try
+            {
+                var type = __instance.GetType();
+                type.GetEvent("Activated").AddEventHandler(__instance, new EventHandler<EventArgs>((_, e) => GraphicsDeviceHooks.ObserveFocus(true)));
+                type.GetEvent("Deactivated").AddEventHandler(__instance, new EventHandler<EventArgs>((_, e) => GraphicsDeviceHooks.ObserveFocus(false)));
+            }
+            catch (Exception ex) { StubLogger.Warn("Window focus events unavailable; sampling focus: " + ex.Message); }
         }
 
         private static void InstallMainHooks(Type mainTypeOverride)
@@ -244,6 +255,12 @@ namespace TerrariaFpsStub
                 _interpolation.Bind(mainType);
 
                 var warnings = new List<string>();
+                try { GraphicsDeviceHooks.BindMonitor(mainType); }
+                catch (Exception ex)
+                {
+                    warnings.Add("device diagnostics unavailable");
+                    StubLogger.Warn("Graphics monitor unavailable: " + ex.Message);
+                }
                 if (_settings.DisableVSync && !VSyncHooks.Applied) warnings.Add("VSync override unavailable");
                 if (!_versionSupported)
                     warnings.Add($"untested Terraria version {_detectedGameVersion}");
@@ -299,7 +316,8 @@ namespace TerrariaFpsStub
                     {
                         _harmony.Patch(
                             endDrawMethod,
-                            postfix: new HarmonyMethod(typeof(TerrariaHooks), nameof(EndDrawPostfix)));
+                            postfix: new HarmonyMethod(typeof(TerrariaHooks), nameof(EndDrawPostfix)),
+                            finalizer: new HarmonyMethod(typeof(TerrariaHooks), nameof(EndDrawFinalizer)));
                         _endDrawPacingPatched = true;
                     }
                     catch (Exception ex)
@@ -720,6 +738,13 @@ namespace TerrariaFpsStub
             return paceTicks;
         }
 
+        // XNA can throw during presentation outside DoDraw. Observe, never suppress.
+        private static void EndDrawFinalizer(Exception __exception)
+        {
+            if (__exception != null && _loggedExceptionCount++ < 10)
+                StubLogger.Error("Exception inside EndDraw/presentation; " + FailureContext(), __exception);
+        }
+
         private static void EndDrawPostfix()
         {
             try
@@ -826,6 +851,7 @@ namespace TerrariaFpsStub
                 StubLogger.Info($"Menu state changed: gameMenu={inMenu} (targetFps={_settings.GetEffectiveTargetFps()}, lightingMode={ReadLightingMode()}).");
             }
             _settings.IsInGameMenu = inMenu;
+            ObserveFeatures(inMenu, curMode);
             if (!_settings.VanillaBaseline)
             {
                 _gcLatency.Update(inWorld: !inMenu, isFocused: _settings.IsGameFocused, inSplash: false);
@@ -857,7 +883,7 @@ namespace TerrariaFpsStub
             if (__exception != null && _loggedExceptionCount < 10)
             {
                 _loggedExceptionCount++;
-                StubLogger.Error("Exception inside DoDraw", __exception);
+                StubLogger.Error("Exception inside DoDraw; " + FailureContext(), __exception);
             }
 
             _profiler?.Begin(ProfilePass.Interp);
@@ -994,6 +1020,71 @@ namespace TerrariaFpsStub
             {
             }
             return false;
+        }
+
+        private static string _rtState, _gpuState, _interpState, _profilerState;
+        private static int _observedLighting = -1, _observedSkip = -1, _observedSlices = -1;
+        private static bool _featureProbeFailed, _scratchActive, _nineSliceActive;
+
+        // Compare constants and primitive values only. Format a summary on transitions,
+        // never on steady-state frames. Installation alone does not imply active use.
+        private static void ObserveFeatures(bool menu, int skip)
+        {
+            if (_featureProbeFailed) return;
+            try
+            {
+                int lighting = _getLightingMode != null ? _getLightingMode() : -1;
+                var recovery = GraphicsDeviceHooks.Recovery;
+                bool recovering = _settings.EnableRtStagger && RenderTargetPacerHooks.Installed &&
+                    (GraphicsDeviceHooks.Suspended || recovery.Stale || recovery.Rebuilding || recovery.Validating);
+                string rt = !_settings.EnableRtStagger ? "Disabled" : _settings.VanillaBaseline ? "Baseline" :
+                    !RenderTargetPacerHooks.Installed ? "Unavailable (check startup/restart)" : recovery.Disabled ? "Degraded (vanilla)" :
+                    GraphicsDeviceHooks.Suspended ? "Suspended" : recovering ? "Recovering" :
+                    menu ? "Idle (menu)" : "Active";
+                int slices = rt == "Active" && RenderTargetPacerHooks.IsSlicingSupported && _settings.RtSliceCount >= 2 ? _settings.RtSliceCount : 0;
+                string gpu = !_settings.EnableGpuLighting ? "Disabled" : _settings.VanillaBaseline ? "Baseline" :
+                    !GpuLightingHooks.Installed ? "Unavailable (check startup/restart)" : menu ? "Idle (menu)" :
+                    recovering ? "Suspended (recovery)" : !RenderTargetPacerHooks.Installed || !_settings.EnableRtStagger || recovery.Disabled ?
+                    "Idle (RT Stagger inactive)" : GpuLightingHooks.RuntimeState;
+                string interp = !_settings.EnableInterpolation ? "Disabled" : !_interpolationCoreBound || !_interpolation.IsBound ? "Unavailable" :
+                    menu || skip != 0 ? "Idle" : "Active";
+                string profiler = !_settings.EnableProfiler ? "Disabled" : !_profilerAllowedAtLaunch ? "Restart required" :
+                    !_profiler.Enabled ? "Inactive" : FrameProfilerHooks.PatchedCount == 0 ? "Degraded" : "Active";
+#if EXPERIMENTAL
+                bool scratch = TileDrawScratchHooks.Active, nineSlice = NineSliceBatchHooks.Active;
+#else
+                const bool scratch = false, nineSlice = false;
+#endif
+                if (_scratchActive == scratch && _nineSliceActive == nineSlice && _rtState == rt && _gpuState == gpu && _interpState == interp && _profilerState == profiler &&
+                    _observedLighting == lighting && _observedSkip == skip && _observedSlices == slices) return;
+                _scratchActive = scratch;
+                _nineSliceActive = nineSlice;
+                _rtState = rt;
+                _gpuState = gpu;
+                _interpState = interp;
+                _profilerState = profiler;
+                _observedLighting = lighting;
+                _observedSkip = skip;
+                _observedSlices = slices;
+                StubLogger.Info($"Features: RT Stagger={rt} scheduledSlices={slices} GPU lighting={gpu} interpolation={interp} profiler={profiler} " +
+                    $"tileScratch={scratch} nineSliceBatch={nineSlice} lighting={ReadLightingMode()} frameSkip={skip} cadenceEligible={_lightingCadencePatched && skip == 0 && IsUsingNewLighting()} VSyncOverrideApplied={VSyncHooks.Applied}");
+            }
+            catch (Exception ex)
+            {
+                _featureProbeFailed = true;
+                StubLogger.Warn("Feature diagnostics unavailable: " + ex.Message);
+            }
+        }
+
+        internal static string FailureContext()
+        {
+            try
+            {
+                return $"{GraphicsDeviceHooks.Context()} menu={_settings.IsInGameMenu} lighting={ReadLightingMode()} frameSkip={GetFrameSkipModeInt()} " +
+                    $"EnableRtStagger={_settings.EnableRtStagger} EnableGpuLighting={_settings.EnableGpuLighting} lastObservedRT={_rtState} " +
+                    $"lastObservedGpu={_gpuState} interpolation={_interpState} profiler={_profilerState} status={_settings.HookStatus}";
+            }
+            catch { return "rendering context unavailable"; }
         }
 
         private static string ReadLightingMode()
