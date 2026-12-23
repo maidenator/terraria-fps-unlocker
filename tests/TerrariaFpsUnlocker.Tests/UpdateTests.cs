@@ -81,6 +81,30 @@ public sealed class UpdateTests : IDisposable
             ? new StringContent(checksum + "  unlockfps_terraria.exe\r\n") : new ByteArrayContent(Payload) };
     }));
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExperimentalDownloadUsesPublishedNameAndMatchingChecksum(bool legacy)
+    {
+        const string tag = "v1.4.0-experimental.2";
+        const string versioned = "unlockfps_terraria_v1.4.0-experimental.2.exe";
+        string expected = legacy ? "unlockfps_terraria.exe" : versioned;
+        string feed = Encoding.UTF8.GetString(Feed(tag)).Replace("unlockfps_terraria.exe", expected);
+        var update = UpdateService.Parse(Encoding.UTF8.GetBytes(feed), "1.3.1", UpdateChannel.Experimental)!;
+        string checksumName = legacy ? versioned : "unlockfps_terraria.exe";
+        using var http = new HttpClient(new Handler(uri =>
+        {
+            if (uri.AbsoluteUri == update.AssetUrl("SHA256SUMS.txt"))
+                return new HttpResponseMessage { Content = new StringContent($"{Hash}  {checksumName}" + Environment.NewLine) };
+            Assert.Equal(update.AssetUrl(expected), uri.AbsoluteUri);
+            return new HttpResponseMessage { Content = new ByteArrayContent(Payload) };
+        }));
+        var service = new UpdateService(http);
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.DownloadAsync(update, Stage, new Progress<long>(), default));
+        checksumName = expected;
+        Assert.Equal(Hash, await service.DownloadAsync(update, Stage, new Progress<long>(), default));
+    }
+
     [Fact]
     public async Task ValidDownloadReplacesOnlyLauncher()
     {

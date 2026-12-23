@@ -9,6 +9,8 @@ namespace unlockfps_terraria.Services;
 internal sealed record UpdateInfo(string Tag, string Notes, long Size)
 {
     private const string Repo = "https://github.com/maidenator/terraria-fps-unlocker/releases/";
+    public const string LegacyExe = "unlockfps_terraria.exe";
+    public string Exe { get; init; } = LegacyExe;
     public bool ReturnToStable { get; init; }
     public string ReleaseUrl => Repo + "tag/" + Tag;
     public string AssetUrl(string name) => Repo + "download/" + Tag + "/" + name;
@@ -17,7 +19,6 @@ internal sealed record UpdateInfo(string Tag, string Notes, long Size)
 internal sealed class UpdateService
 {
     private const string Api = "https://api.github.com/repos/maidenator/terraria-fps-unlocker/releases";
-    private const string Exe = "unlockfps_terraria.exe";
     private const string Checksums = "SHA256SUMS.txt";
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false });
     private readonly HttpClient _http;
@@ -72,11 +73,14 @@ internal sealed class UpdateService
 
         var assets = release.GetProperty("assets").EnumerateArray();
         long Size(string name) => assets.Single(a => a.GetProperty("name").GetString() == name).GetProperty("size").GetInt64();
-        long size = Size(Exe);
+        // Older experimental releases also published the stable alias and used it in SHA256SUMS.
+        string exe = latest.Revision == int.MaxValue || assets.Any(a => a.GetProperty("name").GetString() == UpdateInfo.LegacyExe)
+            ? UpdateInfo.LegacyExe : $"unlockfps_terraria_{tag}.exe";
+        long size = Size(exe);
         if (size is <= 0 or > 100 * 1024 * 1024 || Size(Checksums) is <= 0 or > 4096)
             throw new InvalidDataException("Unexpected release file size.");
         // Construct both URLs from the pinned repository, never from release text or arbitrary asset URLs.
-        return new(tag, release.GetProperty("body").GetString() ?? "", size) { ReturnToStable = returning };
+        return new(tag, release.GetProperty("body").GetString() ?? "", size) { Exe = exe, ReturnToStable = returning };
     }
 
     private async Task<HttpResponseMessage> OpenAsync(string url, CancellationToken token)
@@ -112,10 +116,10 @@ internal sealed class UpdateService
     public async Task<string> DownloadAsync(UpdateInfo update, string path, IProgress<long> progress, CancellationToken token)
     {
         byte[] sums = await ReadAsync(update.AssetUrl(Checksums), 4096, token);
-        var match = Regex.Match(System.Text.Encoding.ASCII.GetString(sums), @"\A([a-fA-F0-9]{64})  unlockfps_terraria\.exe\r?\n?\z");
+        var match = Regex.Match(System.Text.Encoding.ASCII.GetString(sums), @"\A([a-fA-F0-9]{64})  " + Regex.Escape(update.Exe) + @"\r?\n?\z");
         if (!match.Success) throw new InvalidDataException("Invalid release checksum.");
         string expected = match.Groups[1].Value;
-        using var response = await OpenAsync(update.AssetUrl(Exe), token);
+        using var response = await OpenAsync(update.AssetUrl(update.Exe), token);
         await using var source = await response.Content.ReadAsStreamAsync(token);
         await using var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, true);
         try
