@@ -47,6 +47,7 @@ namespace TerrariaFpsStub
         internal int Generation => Volatile.Read(ref _generation);
         public bool Stale => Generation != _accepted;
         public bool Resetting => _resetting;
+        public bool IsRecovering => _resetting || Rebuilding || Validating;
         public void Invalidate() => Interlocked.Increment(ref _generation);
 
         public void DeviceChanged(bool resetting)

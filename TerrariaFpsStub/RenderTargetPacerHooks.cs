@@ -256,6 +256,7 @@ namespace TerrariaFpsStub
                     priority = Priority.Low
                 };
                 harmony.Patch(renderToTargets, prefix: prefix);
+                GraphicsDeviceHooks.DrawSettings = settings;
                 _installed = true;
 
                 StubLogger.Info($"RtStagger: patched Main.RenderToTargets (FIFO 1-target-per-frame active; slicingSupported={_slicingSupported}, rtSlice={settings.RtSliceCount}, waterSkip={_hasVisibleLiquid != null}).");
@@ -389,8 +390,10 @@ namespace TerrariaFpsStub
                     GraphicsDeviceHooks.ClearWorldTextures();
                     GpuLightingHooks.InvalidateGraphics();
                     WaterOptimizationHooks.Reset();
-                    DustBatchCacheHooks.Reset();
-                    PostDrawTilesCacheHooks.Reset();
+                    DustBatchCacheHooks.Reset(disposeGpu: true);
+                    PostDrawTilesCacheHooks.Reset(disposeGpu: true);
+                    GpuSpriteVertexCache.DisposeShared();
+                    HudRefreshHooks.Invalidate();
                     ScreenPassOptimizationHooks.Reset();
                     StubLogger.Info("Graphics: invalidated world caches; rebuilding targets.");
                 }
@@ -417,6 +420,7 @@ namespace TerrariaFpsStub
                     GpuLightingHooks.NotifyTile2TargetUpdated(gpuTile2);
 
                     recovery.Rebuilt();
+                    GraphicsDeviceHooks.Abort();
                     return false;
                 }
                 // Keep our freshly rebuilt targets intact during the 2 validation frames rather
@@ -527,6 +531,7 @@ namespace TerrariaFpsStub
                 if (_loggedFailures < 10)
                 {
                     _loggedFailures++;
+                    GraphicsDeviceHooks.InspectBindings(_lastPass?.Method.Name ?? "world entry");
                     StubLogger.Error($"RtStagger: interrupted world redraw (Reduce stutter while moving / EnableRtStagger, pass={_lastPass?.Method.Name ?? "entry"}, " +
                         $"RtSliceCount={_settings.RtSliceCount}, tileSlice={_tileSliceState.SliceIndex}, wallSlice={_wallSliceState.SliceIndex}, nonSolidSlice={_tile2SliceState.SliceIndex}); " +
                         TerrariaHooks.FailureContext(), ex);

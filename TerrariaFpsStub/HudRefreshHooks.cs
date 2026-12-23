@@ -126,13 +126,23 @@ namespace TerrariaFpsStub
             catch (Exception ex) { StubLogger.Warn("UI refresh limit unavailable: " + ex.Message); return false; }
         }
 
+        internal static void Invalidate()
+        {
+            _bars?.Clear();
+            _hotbar?.Clear();
+            _buffs?.Clear();
+            _info?.Clear();
+            _chat?.Clear();
+            _clock = default;
+        }
+
         internal static void BeginFrame(long now)
         {
             if (_settings == null || (!_enabled && _settings.UiFps == 0)) return;
             int rate = _settings.UiFps;
             var recovery = GraphicsDeviceHooks.Recovery;
             bool menu = _settings.IsInGameMenu;
-            bool active = rate > 0 && _settings.IsGameFocused && !recovery.Resetting;
+            bool active = rate > 0 && _settings.IsGameFocused && !recovery.IsRecovering;
             int generation = recovery.Generation;
             if (_enabled != active || generation != _generation || menu != _menu || rate != _rate)
             {

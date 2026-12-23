@@ -131,13 +131,13 @@ namespace TerrariaFpsStub
             if (_solidSlot != null) _solidSlot.Valid = false;
         }
 
-        public static void Reset()
+        public static void Reset(bool disposeGpu = false)
         {
             _invalidateVersion++;
             _inPostDraw = false;
             _activeSlot = null;
-            _nonSolidSlot?.Clear();
-            _solidSlot?.Clear();
+            _nonSolidSlot?.Clear(disposeGpu);
+            _solidSlot?.Clear(disposeGpu);
         }
 
         public static void ResetStats()
@@ -214,7 +214,7 @@ namespace TerrariaFpsStub
         {
             // Only cache the non-solid pass (grass/vines/trees/banners/multi-tiles).
             // The solid pass draws Display Dolls & Hat Racks (which can use Strange Dyes) and is <0.06ms.
-            if (solidLayer) return true;
+            if (solidLayer || GraphicsDeviceHooks.Recovery.IsRecovering) return true;
 
             try
             {

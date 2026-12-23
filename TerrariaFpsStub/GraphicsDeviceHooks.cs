@@ -36,6 +36,8 @@ namespace TerrariaFpsStub
             return $"{_display} focused={focus} device={status} resetting={Recovery.Resetting} stale={Recovery.Stale} rebuilding={Recovery.Rebuilding} validating={Recovery.Validating} suspended={_suspended} fallback={Recovery.Disabled}";
         }
 
+        internal static RuntimeSettings DrawSettings;
+        private static int _preparedGeneration;
         private static bool _guardInstalled, _rendered, _monitorWarning;
         internal static bool AbortFrame { get; private set; }
         internal static bool BatchOpen => _batchOpen();
@@ -158,8 +160,73 @@ namespace TerrariaFpsStub
             code.InsertRange(site + 1, new[] {
                 new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(GraphicsDeviceHooks), nameof(ShouldAbort))),
                 new CodeInstruction(OpCodes.Brfalse, resume), new CodeInstruction(OpCodes.Ret) });
+            // Run after Harmony prefixes (including BeginFrame), before any Terraria
+            // draw work. The later guard still covers resets during world drawing.
+            var start = generator.DefineLabel();
+            code[0].labels.Add(start);
+            code.InsertRange(0, new[] {
+                new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(GraphicsDeviceHooks), nameof(PrepareDraw))),
+                new CodeInstruction(OpCodes.Brtrue, start), new CodeInstruction(OpCodes.Ret) });
             _guardInstalled = true;
             return code;
+        }
+
+        private static bool PrepareDraw()
+        {
+            if (DrawSettings == null || !DrawSettings.EnableRtStagger) return true;
+            try
+            {
+                if (!CanRedraw()) return false;
+                // Do not accept the world generation here: menus and map draws can
+                // prepare textures without ever reaching RenderToTargets.
+                int generation = Recovery.Generation;
+                if (generation == _preparedGeneration) return true;
+                if (BatchOpen) { Abort(); return false; }
+                InspectBindings("before draw", true);
+                ClearWorldTextures();
+                if (generation != Recovery.Generation || !Ready) { Abort(); return false; }
+                _preparedGeneration = generation;
+                StubLogger.Info($"Graphics: cleared sprite and lighting bindings before draw generation={generation}.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // Fail closed for this frame, but don't retry a broken cleanup forever.
+                _preparedGeneration = Recovery.Generation;
+                StubLogger.Error("Graphics: pre-draw reset cleanup failed; skipping frame.", ex);
+                Abort();
+                return false;
+            }
+        }
+
+        // Reset/error path only. Preserve intentional wrapping; detach only invalid
+        // Reach texture pairs outside our sprite/lightmap slots, never change samplers.
+        internal static void InspectBindings(string stage, bool repair = false)
+        {
+            try
+            {
+                if (_current == null || !Ready) return;
+                var textures = Read(_current, "Textures");
+                var samplers = Read(_current, "SamplerStates");
+                var textureItem = textures.GetType().GetProperty("Item");
+                var samplerItem = samplers.GetType().GetProperty("Item");
+                int count = (int)(AccessTools.Field(textures.GetType(), "_maxTextures")?.GetValue(textures) ?? 2);
+                bool reach = Read(_current, "GraphicsProfile").ToString() == "Reach";
+                for (int i = 0; i < count; i++)
+                {
+                    var index = new object[] { i };
+                    var texture = textureItem.GetValue(textures, index);
+                    if (texture == null) continue;
+                    var sampler = samplerItem.GetValue(samplers, index);
+                    string u = Read(sampler, "AddressU").ToString(), v = Read(sampler, "AddressV").ToString();
+                    int w = (int)(texture.GetType().GetProperty("Width")?.GetValue(texture) ?? 0);
+                    int h = (int)(texture.GetType().GetProperty("Height")?.GetValue(texture) ?? 0);
+                    bool invalid = reach && ((w & (w - 1)) != 0 || (h & (h - 1)) != 0) && (u != "Clamp" || v != "Clamp");
+                    StubLogger.Info($"Graphics: {stage} slot={i} texture={texture.GetType().Name} size={w}x{h} U={u} V={v} incompatible={invalid}");
+                    if (repair && invalid && i >= 2) textureItem.SetValue(textures, null, index);
+                }
+            }
+            catch (Exception ex) { StubLogger.Warn("Graphics: binding inspection incomplete: " + ex.Message); }
         }
 
         internal static void BeginFrame()
@@ -242,6 +309,8 @@ namespace TerrariaFpsStub
         internal static void MarkRendered() => _rendered = true;
         internal static void EndFrame(bool success)
         {
+            if (!success && DrawSettings != null && DrawSettings.EnableRtStagger)
+                InspectBindings(_rendered ? "draw failure after world entry" : "draw failure before world entry");
             if (!_rendered || AbortFrame) return;
             if (!success) Recovery.Invalidate();
             else if (Recovery.CompleteFrame()) StubLogger.Info(Recovery.Disabled

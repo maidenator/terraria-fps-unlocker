@@ -75,12 +75,12 @@ namespace TerrariaFpsStub
         public static long DustReplays;
         public static long DustBypassed;
 
-        public static void Reset()
+        public static void Reset(bool disposeGpu = false)
         {
             _cachedValid = false;
             _cachedUsesGpu = false;
             _inDrawDust = false;
-            _gpuCache?.Clear(disposeGpu: false);
+            _gpuCache?.Clear(disposeGpu);
             if (_cachedTextures != null && _prevCachedCount > 0)
             {
                 Array.Clear(_cachedTextures, 0, Math.Min(_prevCachedCount, _cachedTextures.Length));
@@ -162,6 +162,7 @@ namespace TerrariaFpsStub
 
         private static bool DrawDustPrefix()
         {
+            if (GraphicsDeviceHooks.Recovery.IsRecovering) return true;
             try
             {
                 _readFrameState(out uint tick, out bool menu, out int w, out int h, out float sx, out float sy);

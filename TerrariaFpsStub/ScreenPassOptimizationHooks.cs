@@ -172,6 +172,8 @@ namespace TerrariaFpsStub
 
         private static bool ShouldCaptureForSunlight()
         {
+            if (GraphicsDeviceHooks.Recovery.IsRecovering)
+                return _getForegroundSunlightEffects();
             return ScreenPassPolicy.ShouldCaptureForSunlight(
                 _getForegroundSunlightEffects(),
                 _getGameMenu(),
@@ -250,7 +252,7 @@ namespace TerrariaFpsStub
 
         private static bool EndCapturePrefix(object __instance, object __0, object __1)
         {
-            if (_endCaptureFaulted || GraphicsDeviceHooks.Recovery.Validating) return true;
+            if (_endCaptureFaulted || GraphicsDeviceHooks.Recovery.IsRecovering) return true;
 
             try
             {
@@ -327,7 +329,7 @@ namespace TerrariaFpsStub
 
         private static bool UpdateSunVisibilityPrefix(object __instance, object __0)
         {
-            if (_horizonFaulted) return true;
+            if (_horizonFaulted || GraphicsDeviceHooks.Recovery.IsRecovering) return true;
 
             try
             {

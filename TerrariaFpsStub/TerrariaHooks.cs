@@ -749,7 +749,9 @@ namespace TerrariaFpsStub
 
         private static bool ShouldRunLightStage()
         {
-            if (GetFrameSkipModeInt() != 0 || !IsUsingNewLighting())
+            if (GetFrameSkipModeInt() != 0 || !IsUsingNewLighting()
+                || GraphicsDeviceHooks.Recovery.IsRecovering
+                || (RenderTargetPacerHooks.Installed && GraphicsDeviceHooks.Recovery.Stale))
                 return true;
 
             long now = Stopwatch.GetTimestamp();

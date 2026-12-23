@@ -127,9 +127,20 @@ public class GraphicsRecoveryTests
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
+    private sealed class Texture(int width, int height)
+    {
+        public int Width => width;
+        public int Height => height;
+    }
+    private sealed class Sampler(string address)
+    {
+        public string AddressU => address;
+        public string AddressV => address;
+    }
     private sealed class Slots
     {
-        private readonly object?[] _slots = { new(), new(), new() };
+        public readonly int _maxTextures = 5;
+        private readonly object?[] _slots = new object?[5];
         public object? this[int index] { get => _slots[index]; set => _slots[index] = value; }
     }
     private enum Status { Normal, Lost }
@@ -145,6 +156,8 @@ public class GraphicsRecoveryTests
         public int BackBufferHeight => 1080;
         public int Width => BackBufferWidth;
         public int Height => BackBufferHeight;
+        public string GraphicsProfile => "Reach";
+        public Slots SamplerStates { get; } = new();
         public Slots Textures { get; } = new();
         public object? Target;
         public bool FailRestore;
@@ -170,7 +183,8 @@ public class GraphicsRecoveryTests
         public static Batch spriteBatch = new();
         public Device GraphicsDevice { get; } = new();
         public bool IsActive { get; set; } = true;
-        public int Drawn, Presented;
+        public int Drawn, Presented, Prepared;
+        public bool StaleAtPaint;
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void EndDraw()
         {
@@ -185,7 +199,13 @@ public class GraphicsRecoveryTests
             if (GraphicsDeviceHooks.BatchOpen) GraphicsDeviceHooks.Abort();
         }
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public void DoDraw() { RenderToTargets(); Drawn++; }
+        public void DoDraw()
+        {
+            Prepared++;
+            StaleAtPaint = GraphicsDevice.Textures[0] != null || GraphicsDevice.Textures[1] != null;
+            RenderToTargets();
+            Drawn++;
+        }
     }
 
     [Theory]
@@ -207,6 +227,7 @@ public class GraphicsRecoveryTests
     public void PatchedDrawExitsBeforeNextBeginAndDoesNotEndForeignBatch()
     {
         var game = Game.instance;
+        GraphicsDeviceHooks.DrawSettings = new RuntimeSettings { EnableRtStagger = true };
         Assert.True(GraphicsDeviceHooks.Install(new Harmony("test.graphics.recovery"), typeof(Game)));
         GraphicsDeviceHooks.BeginFrame();
         game.IsActive = false;
@@ -228,6 +249,12 @@ public class GraphicsRecoveryTests
         Assert.False(GraphicsDeviceHooks.Ready);
         game.GraphicsDevice.GraphicsDeviceStatus = Status.Normal;
         var device = game.GraphicsDevice;
+        for (int i = 0; i < 5; i++)
+        {
+            device.Textures[i] = new Texture(i == 2 ? 256 : 300, 256);
+            device.SamplerStates[i] = new Sampler(i == 3 ? "Clamp" : "Wrap");
+        }
+        var wrap = device.SamplerStates[4];
         for (int i = 0; i < 3; ++i)
         {
             GraphicsDeviceHooks.BeginFrame();
@@ -239,12 +266,19 @@ public class GraphicsRecoveryTests
         Assert.True(GraphicsDeviceHooks.Recovery.Stale);
         game.IsActive = true;
         GraphicsDeviceHooks.BeginFrame();
-        Assert.True(GraphicsDeviceHooks.CanRedraw());
+        Assert.Equal(0, game.Prepared);
+        Assert.NotNull(device.Textures[1]);
+        game.DoDraw();
+        Assert.False(game.StaleAtPaint);
         Assert.True(GraphicsDeviceHooks.Recovery.BeginRecovery());
-        GraphicsDeviceHooks.ClearWorldTextures();
         Assert.Null(device.Textures[0]);
         Assert.Null(device.Textures[1]);
-        Assert.NotNull(device.Textures[2]);
+        Assert.NotNull(device.Textures[2]); // power-of-two wrap
+        Assert.NotNull(device.Textures[3]); // non-power-of-two clamp
+        Assert.Null(device.Textures[4]);
+        Assert.Same(wrap, device.SamplerStates[4]);
+        game.Drawn = 0;
+        GraphicsDeviceHooks.BeginFrame();
         device.Target = new object();
         Game.spriteBatch.inBeginEndPair = true;
         game.DoDraw();
