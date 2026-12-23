@@ -48,6 +48,8 @@ namespace TerrariaFpsStub
         private static Func<object, bool> _getHorizonTargetsValid;
         private static Func<object, bool> _getDebugSunVisibility;
 
+        internal static void Reset() => _policy.Reset();
+
         public static bool Installed => _installed;
         public static bool SunlightGatePatched => _sunlightGatePatched;
         public static bool EndCaptureBypassPatched => _endCaptureBypassPatched;
@@ -248,7 +250,7 @@ namespace TerrariaFpsStub
 
         private static bool EndCapturePrefix(object __instance, object __0, object __1)
         {
-            if (_endCaptureFaulted) return true;
+            if (_endCaptureFaulted || GraphicsDeviceHooks.Recovery.Validating) return true;
 
             try
             {
@@ -272,8 +274,8 @@ namespace TerrariaFpsStub
                     return true;
                 }
 
-                _setCaptureThisFrame(__instance, false);
                 _directCompositeToBackbuffer(skyTarget, screenTarget1);
+                _setCaptureThisFrame(__instance, false);
                 return false;
             }
             catch (Exception ex)
@@ -633,6 +635,7 @@ namespace TerrariaFpsStub
             il.Emit(OpCodes.Ldsfld, alphaBlendField);
             il.Emit(OpCodes.Callvirt, sbBegin);
 
+            il.BeginExceptionBlock();
             // sb.Draw((Texture2D)skyTarget, Vector2.Zero, Color.White)
             il.Emit(OpCodes.Ldloc, sbLoc);
             il.Emit(OpCodes.Ldarg_0);
@@ -649,10 +652,12 @@ namespace TerrariaFpsStub
             il.Emit(OpCodes.Call, whiteGet);
             il.Emit(OpCodes.Callvirt, sbDraw);
 
+            il.BeginFinallyBlock();
             // sb.End()
             il.Emit(OpCodes.Ldloc, sbLoc);
             il.Emit(OpCodes.Callvirt, sbEnd);
 
+            il.EndExceptionBlock();
             // gd.Textures[1] = null
             il.Emit(OpCodes.Ldloc, gdLoc);
             il.Emit(OpCodes.Callvirt, texturesGet);

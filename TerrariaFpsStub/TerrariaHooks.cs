@@ -316,6 +316,7 @@ namespace TerrariaFpsStub
                 if (!_settings.VanillaBaseline && (_settings.EnableRtStagger || _settings.EnableGpuLighting))
                 {
                     RenderTargetPacerHooks.Install(_harmony, _terrariaAssembly, _settings);
+                    if (!RenderTargetPacerHooks.Installed) warnings.Add("world redraw recovery unavailable");
                 }
                 if (!_settings.VanillaBaseline && _settings.EnableGpuLighting)
                 {
@@ -732,6 +733,7 @@ namespace TerrariaFpsStub
 
         private static void PreDraw()
         {
+            GraphicsDeviceHooks.BeginFrame();
             long entryNow = Stopwatch.GetTimestamp();
             if (_lastDrawExitTimestamp != 0)
             {
@@ -850,7 +852,8 @@ namespace TerrariaFpsStub
         private static Exception PostDrawFinalizer(Exception __exception)
         {
             ObserveProfilerContext();
-            if (__exception != null && _profiler != null && _profiler.Enabled) _profiler.RejectDraw();
+            GraphicsDeviceHooks.EndFrame(__exception == null);
+            if ((__exception != null || GraphicsDeviceHooks.AbortFrame) && _profiler != null && _profiler.Enabled) _profiler.RejectDraw();
             if (__exception != null && _loggedExceptionCount < 10)
             {
                 _loggedExceptionCount++;

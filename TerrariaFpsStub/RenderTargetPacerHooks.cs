@@ -90,6 +90,7 @@ namespace TerrariaFpsStub
 
         private static Func<object, bool> _isPartiallyOffscreen;
         private static Action<object, Action> _updateContent;
+        private static Action _lastPass;
 
         private static Func<object, object> _getWslTarget;
         private static Action<object, object, float, float> _commitWslTarget;
@@ -216,6 +217,11 @@ namespace TerrariaFpsStub
                     return;
                 }
 
+                if (!GraphicsDeviceHooks.Install(harmony, mainType))
+                {
+                    StubLogger.Warn("RtStagger: unsafe DoDraw call boundary; leaving world redraws vanilla.");
+                    return;
+                }
                 TryInstallSlicingSupport(harmony, terrariaAsm, mainType, wslType);
                 _hasVisibleLiquid = RenderTargetSliceDelegates.BuildHasVisibleLiquidScanner(mainType);
 
@@ -332,6 +338,45 @@ namespace TerrariaFpsStub
                 if (!ReferenceEquals(_boundMain, __instance))
                     BindMainActions(__instance);
 
+                _lastPass = null;
+                var recovery = GraphicsDeviceHooks.Recovery;
+                recovery.ObserveLayer(_getTileTarget());
+                if (!GraphicsDeviceHooks.Ready)
+                {
+                    recovery.Invalidate();
+                    GraphicsDeviceHooks.Abort();
+                    return false;
+                }
+                if (recovery.Disabled && !recovery.Stale && !recovery.Validating) return true;
+                GraphicsDeviceHooks.MarkRendered();
+                if (recovery.BeginRecovery())
+                {
+                    Reset();
+                    _setBgSwapPending(false);
+                    DropBuffers(_tileSliceState, _getTileTarget());
+                    DropBuffers(_tile2SliceState, _getTile2Target());
+                    DropBuffers(_wallSliceState, _getWallTarget());
+                    GpuLightingHooks.InvalidateGraphics();
+                    WaterOptimizationHooks.Reset();
+                    ScreenPassOptimizationHooks.Reset();
+                    StubLogger.Info("Graphics: invalidated world caches; rebuilding CPU-lit targets.");
+                }
+                if (GraphicsDeviceHooks.BatchOpen)
+                    throw new InvalidOperationException("SpriteBatch already open on entry to RenderToTargets.");
+                if (recovery.Rebuilding)
+                {
+                    // Vanilla renderNow uses mutually exclusive renderCount branches, not a full redraw.
+                    Rebuild(_getWaterTarget(), _renderWaterAction);
+                    Rebuild(_getBackWaterTarget(), _renderBackWaterAction);
+                    Rebuild(_getBackgroundTarget(), _renderBackgroundAction);
+                    Rebuild(_getWallTarget(), _renderWallsAndBlacksAction);
+                    Rebuild(_getTileTarget(), _renderTilesAction);
+                    Rebuild(_getTile2Target(), _renderTiles2Action);
+                    recovery.Rebuilt();
+                    return false;
+                }
+                if (recovery.Validating) return true;
+
                 bool render = _getRender();
                 bool renderNow = _getRenderNow();
                 int renderCount = _getRenderCount();
@@ -415,10 +460,42 @@ namespace TerrariaFpsStub
             }
             catch (Exception ex)
             {
-                StubLogger.Error("RtStagger: error in RenderToTargetsPrefix; falling back to vanilla", ex);
+                var recovery = GraphicsDeviceHooks.Recovery;
+                if (!recovery.Stale && !recovery.Disabled)
+                    StubLogger.Error($"RtStagger: interrupted world redraw (rebuild={recovery.Rebuilding}, pass={_lastPass?.Method.Name ?? "entry"}, focused={_settings.IsGameFocused}); abandoning frame", ex);
                 Reset();
-                return true;
+                GraphicsDeviceHooks.Abort();
+                if (!recovery.Stale) recovery.Failed();
+                if (recovery.Disabled) _settings.HookStatus = "Active (degraded: world redraws disabled)";
+                return false;
             }
+        }
+
+        private static void DropBuffers(SlicedLayerState state, object layer)
+        {
+            if (_getWslTarget != null) state.DisposeBuffers(layer == null ? null : _getWslTarget(layer));
+        }
+
+        private static void CheckPass()
+        {
+            if (GraphicsDeviceHooks.Recovery.Stale || GraphicsDeviceHooks.BatchOpen)
+                throw new InvalidOperationException("World redraw interrupted by device change or unfinished batch.");
+        }
+
+        private static void Rebuild(object layer, Action draw)
+        {
+            if (layer == null || (_slicingSupported && !_checkTargetHealth(_getWslTarget(layer), out _, out _)))
+                throw new InvalidOperationException("Unavailable target for " + draw.Method.Name);
+            UpdateLayer(layer, draw);
+        }
+
+        private static void UpdateLayer(object layer, Action draw)
+        {
+            _lastPass = draw;
+            _updateContent(layer, draw);
+            // Terraria can catch errors internally. Do not enter the next pass with
+            // a leaked batch even when UpdateContent returned normally.
+            CheckPass();
         }
 
         private static void ExecuteScheduledJob(RenderTargetJob job, int tileSlices, int wallSlices, int tile2Slices)
@@ -438,7 +515,7 @@ namespace TerrariaFpsStub
                 case RenderTargetJob.Background:
                 {
                     object bgs = _getBackgroundTargetSwap();
-                    if (bgs != null) _updateContent(bgs, _renderBackgroundAction);
+                    if (bgs != null) UpdateLayer(bgs, _renderBackgroundAction);
                     _setBgSwapPending(true);
                     break;
                 }
@@ -483,7 +560,7 @@ namespace TerrariaFpsStub
                     {
                         if (!_backWaterCleanEmpty)
                         {
-                            _updateContent(wsl, NoOpRenderAction);
+                            UpdateLayer(wsl, NoOpRenderAction);
                             _backWaterCleanEmpty = true;
                         }
                         BackWaterSkipped++;
@@ -492,7 +569,7 @@ namespace TerrariaFpsStub
                     {
                         if (!_waterCleanEmpty)
                         {
-                            _updateContent(wsl, NoOpRenderAction);
+                            UpdateLayer(wsl, NoOpRenderAction);
                             _waterCleanEmpty = true;
                         }
                         WaterSkipped++;
@@ -505,13 +582,13 @@ namespace TerrariaFpsStub
             {
                 _backWaterCleanEmpty = false;
                 BackWaterDrawn++;
-                _updateContent(wsl, _renderBackWaterAction);
+                UpdateLayer(wsl, _renderBackWaterAction);
             }
             else
             {
                 _waterCleanEmpty = false;
                 WaterDrawn++;
-                _updateContent(wsl, _renderWaterAction);
+                UpdateLayer(wsl, _renderWaterAction);
             }
         }
 
@@ -527,7 +604,7 @@ namespace TerrariaFpsStub
             }
 
             _executingScheduledTile = true;
-            try { _updateContent(t2, _renderTiles2Action); }
+            try { UpdateLayer(t2, _renderTiles2Action); }
             finally { _executingScheduledTile = false; }
         }
 
@@ -556,7 +633,7 @@ namespace TerrariaFpsStub
 
                 _executingScheduledTile = true;
                 GpuLightingHooks.BeginAlbedoRender();
-                try { _updateContent(t, _renderTilesAction); }
+                try { UpdateLayer(t, _renderTilesAction); }
                 finally { GpuLightingHooks.EndAlbedoRender(); _executingScheduledTile = false; }
                 GpuLightingHooks.NotifyTileTargetUpdated(true);
                 return;
@@ -565,7 +642,7 @@ namespace TerrariaFpsStub
             if (tileSlices >= 2) { StepSlicedTile(tileSlices, false); return; }
 
             _executingScheduledTile = true;
-            try { _updateContent(t, _renderTilesAction); }
+            try { UpdateLayer(t, _renderTilesAction); }
             finally { _executingScheduledTile = false; }
             GpuLightingHooks.NotifyTileTargetUpdated(false);
         }
@@ -594,7 +671,7 @@ namespace TerrariaFpsStub
                 if (wallSlices >= 2) { StepSlicedWall(wallSlices, true); return; }
 
                 GpuLightingHooks.BeginAlbedoRender();
-                try { _updateContent(w, _renderWallsAction ?? _renderWallsAndBlacksAction); }
+                try { UpdateLayer(w, _renderWallsAction ?? _renderWallsAndBlacksAction); }
                 finally { GpuLightingHooks.EndAlbedoRender(); }
                 GpuLightingHooks.NotifyWallTargetUpdated(true);
                 return;
@@ -602,7 +679,7 @@ namespace TerrariaFpsStub
 
             if (wallSlices >= 2) { StepSlicedWall(wallSlices, false); return; }
 
-            _updateContent(w, _renderWallsAndBlacksAction);
+            UpdateLayer(w, _renderWallsAndBlacksAction);
             GpuLightingHooks.NotifyWallTargetUpdated(false);
         }
 
@@ -629,6 +706,7 @@ namespace TerrariaFpsStub
             if (!isWall) _executingScheduledTile = true;
             try
             {
+                _lastPass = renderAction;
                 GpuLightingHooks.ExecuteIncrementalScroll(
                     isWall, srcRt, dstRt, ref plan,
                     newScreenX, newScreenY, newScreenW, newScreenH,
@@ -639,6 +717,7 @@ namespace TerrariaFpsStub
                 if (!isWall) _executingScheduledTile = false;
             }
 
+            CheckPass();
             _commitWslTarget(wsl, dstRt, newTargetX, newTargetY);
             DisposeIfOriginal(srcRt, state);
             if (isWall) GpuLightingHooks.NotifyWallTargetUpdated(true, resetPeriodicCounter: false);
@@ -655,7 +734,7 @@ namespace TerrariaFpsStub
             {
                 _slicedAborts++;
                 _executingScheduledTile = true;
-                try { _updateContent(wsl, _renderTilesAction); }
+                try { UpdateLayer(wsl, _renderTilesAction); }
                 finally { _executingScheduledTile = false; }
                 return;
             }
@@ -676,7 +755,7 @@ namespace TerrariaFpsStub
                 _tileSliceState.ResetJob();
                 _slicedAborts++;
                 _executingScheduledTile = true;
-                try { _updateContent(wsl, _renderTilesAction); }
+                try { UpdateLayer(wsl, _renderTilesAction); }
                 finally { _executingScheduledTile = false; }
                 return;
             }
@@ -692,6 +771,7 @@ namespace TerrariaFpsStub
             if (useAlbedo) GpuLightingHooks.BeginAlbedoRender();
             try
             {
+                _lastPass = _renderTilesAction;
                 _executeSlicedTarget(
                     _tileSliceState.StagingTarget,
                     clearTarget: isFirst,
@@ -701,6 +781,7 @@ namespace TerrariaFpsStub
                     ref _tileSliceState.AnchorTargetX,
                     ref _tileSliceState.AnchorTargetY,
                     _renderTilesAction);
+                CheckPass();
             }
             finally
             {
@@ -729,7 +810,7 @@ namespace TerrariaFpsStub
             if (!EnsureSliceBuffers(_wallSliceState, wsl))
             {
                 _slicedAborts++;
-                _updateContent(wsl, _renderWallsAndBlacksAction);
+                UpdateLayer(wsl, _renderWallsAndBlacksAction);
                 return;
             }
 
@@ -748,7 +829,7 @@ namespace TerrariaFpsStub
             {
                 _wallSliceState.ResetJob();
                 _slicedAborts++;
-                _updateContent(wsl, _renderWallsAndBlacksAction);
+                UpdateLayer(wsl, _renderWallsAndBlacksAction);
                 return;
             }
 
@@ -763,6 +844,7 @@ namespace TerrariaFpsStub
             if (useAlbedo) GpuLightingHooks.BeginAlbedoRender();
             try
             {
+                _lastPass = action;
                 _executeSlicedTarget(
                     _wallSliceState.StagingTarget,
                     clearTarget: isFirst,
@@ -772,6 +854,7 @@ namespace TerrariaFpsStub
                     ref _wallSliceState.AnchorTargetX,
                     ref _wallSliceState.AnchorTargetY,
                     action);
+                CheckPass();
             }
             finally
             {
@@ -800,7 +883,7 @@ namespace TerrariaFpsStub
             {
                 _slicedAborts++;
                 _executingScheduledTile = true;
-                try { _updateContent(wsl, _renderTiles2Action); }
+                try { UpdateLayer(wsl, _renderTiles2Action); }
                 finally { _executingScheduledTile = false; }
                 return;
             }
@@ -821,7 +904,7 @@ namespace TerrariaFpsStub
                 _tile2SliceState.ResetJob();
                 _slicedAborts++;
                 _executingScheduledTile = true;
-                try { _updateContent(wsl, _renderTiles2Action); }
+                try { UpdateLayer(wsl, _renderTiles2Action); }
                 finally { _executingScheduledTile = false; }
                 return;
             }
@@ -839,6 +922,7 @@ namespace TerrariaFpsStub
             _activeSliceCount = total;
             try
             {
+                _lastPass = _renderTiles2Action;
                 _executeSlicedTarget(
                     _tile2SliceState.StagingTarget,
                     clearTarget: isFirst,
@@ -848,6 +932,7 @@ namespace TerrariaFpsStub
                     ref _tile2SliceState.AnchorTargetX,
                     ref _tile2SliceState.AnchorTargetY,
                     _renderTiles2Action);
+                CheckPass();
 
                 _tile2SliceState.SliceIndex = idx + 1;
                 if (_tile2SliceState.SliceIndex >= total)
@@ -930,10 +1015,11 @@ namespace TerrariaFpsStub
             object bg = _getBackgroundTarget();
             if (bg != null && _isPartiallyOffscreen(bg))
             {
-                object bgs = _getBackgroundTargetSwap();
-                if (bgs != null) _updateContent(bgs, _renderBackgroundAction);
-                _setBgSwapPending(true);
+                // Match Main.RenderToTargets: consume a prepared background first, then
+                // re-check the new front layer before starting another drawing batch.
                 _applyPendingBgSwapAction();
+                bg = _getBackgroundTarget();
+                if (bg != null && _isPartiallyOffscreen(bg)) UpdateLayer(bg, _renderBackgroundAction);
                 _scheduler.NotifyCompleted(RenderTargetJob.Background);
             }
 
@@ -954,7 +1040,7 @@ namespace TerrariaFpsStub
                     {
                         GpuLightingHooks.FullAlbedoWallRebuilds++;
                         GpuLightingHooks.BeginAlbedoRender();
-                        try { _updateContent(wall, _renderWallsAction ?? _renderWallsAndBlacksAction); }
+                        try { UpdateLayer(wall, _renderWallsAction ?? _renderWallsAndBlacksAction); }
                         finally { GpuLightingHooks.EndAlbedoRender(); }
                         GpuLightingHooks.NotifyWallTargetUpdated(true);
                         done = true;
@@ -962,7 +1048,7 @@ namespace TerrariaFpsStub
                 }
                 if (!done)
                 {
-                    _updateContent(wall, _renderWallsAndBlacksAction);
+                    UpdateLayer(wall, _renderWallsAndBlacksAction);
                     GpuLightingHooks.NotifyWallTargetUpdated(false);
                 }
                 _scheduler.NotifyCompleted(RenderTargetJob.Wall);
@@ -985,7 +1071,7 @@ namespace TerrariaFpsStub
                     {
                         GpuLightingHooks.FullAlbedoTileRebuilds++;
                         GpuLightingHooks.BeginAlbedoRender();
-                        try { _updateContent(tile, _renderTilesAction); }
+                        try { UpdateLayer(tile, _renderTilesAction); }
                         finally { GpuLightingHooks.EndAlbedoRender(); }
                         GpuLightingHooks.NotifyTileTargetUpdated(true);
                         done = true;
@@ -993,7 +1079,7 @@ namespace TerrariaFpsStub
                 }
                 if (!done)
                 {
-                    _updateContent(tile, _renderTilesAction);
+                    UpdateLayer(tile, _renderTilesAction);
                     GpuLightingHooks.NotifyTileTargetUpdated(false);
                 }
                 _scheduler.NotifyCompleted(RenderTargetJob.Tile);
@@ -1003,7 +1089,7 @@ namespace TerrariaFpsStub
             if (tile2 != null && _isPartiallyOffscreen(tile2))
             {
                 if (_tile2SliceState.Active) { _tile2SliceState.ResetJob(); _slicedAborts++; }
-                _updateContent(tile2, _renderTiles2Action);
+                UpdateLayer(tile2, _renderTiles2Action);
                 _scheduler.NotifyCompleted(RenderTargetJob.Tile2);
             }
         }

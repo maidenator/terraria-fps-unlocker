@@ -33,6 +33,8 @@
     <Compile Include="..\..\TerrariaFpsStub\BenchmarkStats.cs" Link="Stub\BenchmarkStats.cs" />
     <Compile Include="..\..\TerrariaFpsStub\RenderTargetScheduler.cs" Link="Stub\RenderTargetScheduler.cs" />
     <Compile Include="..\..\TerrariaFpsStub\NatureBatchPartitioner.cs" Link="Stub\NatureBatchPartitioner.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\GraphicsRecoveryController.cs" Link="Stub\GraphicsRecoveryController.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\GraphicsDeviceHooks.cs" Link="Stub\GraphicsDeviceHooks.cs" />
     <Compile Include="..\..\TerrariaFpsStub\ScreenPassPolicy.cs" Link="Stub\ScreenPassPolicy.cs" />
     <Compile Include="..\..\TerrariaFpsStub\GpuLightingMath.cs" Link="Stub\GpuLightingMath.cs" />
     <Compile Include="..\..\TerrariaFpsStub\GcLatencyController.cs" Link="Stub\GcLatencyController.cs" />

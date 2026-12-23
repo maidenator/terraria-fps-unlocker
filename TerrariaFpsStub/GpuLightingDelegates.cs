@@ -566,6 +566,7 @@ il.Emit(OpCodes.Ldloc, locSx); il.Emit(OpCodes.Stind_R4);
             il.Emit(OpCodes.Call, getTransform);
             il.Emit(OpCodes.Callvirt, sbBegin);
 
+            il.BeginExceptionBlock();
             // spriteBatch.Draw(wallTarget.Texture, wallTarget.Position - screenPosition, Color.White);
             il.Emit(OpCodes.Ldsfld, sbField);
             il.Emit(OpCodes.Ldsfld, wallField); il.Emit(OpCodes.Callvirt, getTex);
@@ -574,8 +575,9 @@ il.Emit(OpCodes.Ldloc, locSx); il.Emit(OpCodes.Stind_R4);
             il.Emit(OpCodes.Call, colorWhite);
             il.Emit(OpCodes.Callvirt, sbDraw);
 
-            // spriteBatch.End();
+            il.BeginFinallyBlock();
             il.Emit(OpCodes.Ldsfld, sbField); il.Emit(OpCodes.Callvirt, sbEnd);
+            il.EndExceptionBlock();
 
             // Restore spriteBatch for OverlayManager.Scene.Draw
             il.Emit(OpCodes.Ldsfld, sbField);
@@ -706,7 +708,7 @@ il.Emit(OpCodes.Ldloc, locSx); il.Emit(OpCodes.Stind_R4);
             il.Emit(OpCodes.Ldsfld, depthNone);
             il.Emit(OpCodes.Ldsfld, rastNone);
             il.Emit(OpCodes.Callvirt, sbBegin);
-
+            il.BeginExceptionBlock();
             il.Emit(OpCodes.Ldsfld, sbField);
             il.Emit(OpCodes.Ldloc, locSrc);
             il.Emit(OpCodes.Ldarg_S, (byte)4); il.Emit(OpCodes.Ldarg_S, (byte)5); il.Emit(OpCodes.Ldarg_S, (byte)6); il.Emit(OpCodes.Ldarg_S, (byte)7);
@@ -716,8 +718,10 @@ il.Emit(OpCodes.Ldloc, locSx); il.Emit(OpCodes.Stind_R4);
             il.Emit(OpCodes.Call, colorWhite);
             il.Emit(OpCodes.Callvirt, sbDraw);
 
+            il.BeginFinallyBlock();
             il.Emit(OpCodes.Ldsfld, sbField);
             il.Emit(OpCodes.Callvirt, sbEnd);
+            il.EndExceptionBlock();
 
             // renderStrip1?.Invoke();
             Label skipS1 = il.DefineLabel();

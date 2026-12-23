@@ -201,6 +201,16 @@ namespace TerrariaFpsStub
             _wallCleanCycles = 0;
         }
 
+        internal static void InvalidateGraphics()
+        {
+            NotifyTargetsResetToCpuLit();
+            _hasUploadedLightMap = false;
+            _lightMapDirty = true;
+            try { (_lightEffect as IDisposable)?.Dispose(); } catch { }
+            try { (_lightTexture as IDisposable)?.Dispose(); } catch { }
+            _lightEffect = _lightTexture = _lightTexParam = _lightVecParam = null;
+        }
+
         public static void ResetStats()
         {
             LightUploads = 0;
