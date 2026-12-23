@@ -68,13 +68,21 @@ jobs:
         run: Build.cmd ${{ steps.version.outputs.semver }} ${{ steps.version.outputs.assembly_version }}
 
       - name: Generate SHA-256 checksum
-        shell: pwsh
+        shell: bash
+        working-directory: out
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
-          # v1.2.0 requires this exact asset name and a single matching checksum line.
-          Copy-Item ".\out\unlockfps_terraria_${{ steps.version.outputs.tag }}.exe" .\out\unlockfps_terraria.exe
-          $hash = (Get-FileHash .\out\unlockfps_terraria.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  unlockfps_terraria.exe" | Set-Content -Path .\out\SHA256SUMS.txt -Encoding ascii
-          Get-Content .\out\SHA256SUMS.txt
+          exe="unlockfps_terraria_${TAG}.exe"
+          if [[ "$PRERELEASE" == False ]]; then
+            # Older launchers require this exact stable asset and checksum name.
+            cp "$exe" unlockfps_terraria.exe
+            exe=unlockfps_terraria.exe
+          fi
+          hash=$(sha256sum -b "$exe")
+          echo "${hash:0:64}  $exe" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
 
       - name: Create GitHub Release (with custom notes)
         if: steps.version.outputs.has_notes == 'true'
@@ -86,7 +94,7 @@ jobs:
           body_path: ${{ steps.version.outputs.notes_path }}
           files: |
             out/unlockfps_terraria_${{ steps.version.outputs.tag }}.exe
-            out/unlockfps_terraria.exe
+            ${{ steps.version.outputs.prerelease == 'False' && 'out/unlockfps_terraria.exe' || '' }}
             out/SHA256SUMS.txt
 
       - name: Sync custom release notes on existing releases
@@ -105,5 +113,5 @@ jobs:
           generate_release_notes: true
           files: |
             out/unlockfps_terraria_${{ steps.version.outputs.tag }}.exe
-            out/unlockfps_terraria.exe
+            ${{ steps.version.outputs.prerelease == 'False' && 'out/unlockfps_terraria.exe' || '' }}
             out/SHA256SUMS.txt
