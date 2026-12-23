@@ -69,6 +69,11 @@ namespace TerrariaFpsStub
             private float[] _drawnRot = Array.Empty<float>();
             private float[] _drawnOff = Array.Empty<float>();
             private bool[] _touched = Array.Empty<bool>();
+            private int[] _activeIndices = Array.Empty<int>();
+            private int[] _touchedIndices = Array.Empty<int>();
+            private int _activeCount;
+            private int _lastArrayLen;
+            private bool _hasActiveSnapshot;
 
             private Array _lastArrayRef;
             public int TouchedCount;
@@ -126,6 +131,10 @@ namespace TerrariaFpsStub
                 _drawnRot = new float[len];
                 _drawnOff = new float[len];
                 _touched = new bool[len];
+                _activeIndices = new int[len];
+                _touchedIndices = new int[len];
+                _activeCount = 0;
+                _hasActiveSnapshot = false;
             }
 
             public void Apply(float t, bool tickRan, bool continuous, bool useMotionSmoothing)
@@ -139,11 +148,20 @@ namespace TerrariaFpsStub
 
                     int len = arr.Length;
                     EnsureCapacity(len);
+                    bool useCompacted = !tickRan && _hasActiveSnapshot && ReferenceEquals(arr, _lastArrayRef) && len == _lastArrayLen;
                     _lastArrayRef = arr;
+                    _lastArrayLen = len;
                     object[] fastArr = arr as object[];
 
-                    for (int i = 0; i < len; i++)
+                    if (!useCompacted)
                     {
+                        _activeCount = 0;
+                    }
+
+                    int iterCount = useCompacted ? _activeCount : len;
+                    for (int k = 0; k < iterCount; k++)
+                    {
+                        int i = useCompacted ? _activeIndices[k] : k;
                         _touched[i] = false;
                         _stateChanged[i] = false;
                         object item = fastArr != null ? fastArr[i] : arr.GetValue(i);
@@ -158,6 +176,11 @@ namespace TerrariaFpsStub
                         {
                             _seen[i] = false;
                             continue;
+                        }
+
+                        if (!useCompacted)
+                        {
+                            _activeIndices[_activeCount++] = i;
                         }
 
                         bool teleported = false;
@@ -262,7 +285,12 @@ namespace TerrariaFpsStub
 
                         Write(item, dxPos, dyPos, dRot, dOff);
                         _touched[i] = true;
-                        TouchedCount++;
+                        _touchedIndices[TouchedCount++] = i;
+                    }
+
+                    if (!useCompacted)
+                    {
+                        _hasActiveSnapshot = true;
                     }
                 }
                 catch (Exception ex)
@@ -288,9 +316,10 @@ namespace TerrariaFpsStub
                     object[] fastArr = arr as object[];
 
                     int len = Math.Min(arr.Length, _touched.Length);
-                    for (int i = 0; i < len; i++)
+                    for (int k = 0; k < TouchedCount; k++)
                     {
-                        if (!_touched[i]) continue;
+                        int i = _touchedIndices[k];
+                        if (i < 0 || i >= len || !_touched[i]) continue;
                         _touched[i] = false;
 
                         object item = fastArr != null ? fastArr[i] : arr.GetValue(i);
@@ -583,7 +612,7 @@ namespace TerrariaFpsStub
 
         public bool IsGamePaused() => _getGamePaused != null && _getGamePaused();
 
-        public void PreDraw(float t, bool tickRan, bool continuous, RuntimeSettings settings)
+        public void PreDraw(float t, bool tickRan, bool continuous, RuntimeSettings settings, bool skipDust = false)
         {
             _didSave = false;
             if (!IsBound || !settings.EnableInterpolation || IsInGameMenu())
@@ -604,7 +633,8 @@ namespace TerrariaFpsStub
                 _npcs?.Apply(t, tickRan, continuous, smooth);
                 _projectiles?.Apply(t, tickRan, continuous, smooth);
                 _items?.Apply(t, tickRan, continuous, smooth);
-                _dusts?.Apply(t, tickRan, continuous, smooth);
+                if (!skipDust)
+                    _dusts?.Apply(t, tickRan, continuous, smooth);
                 if (_writeCurrentPan != null && !_panDisabled)
                     ApplyCameraPan(t, tickRan, continuous);
                 else

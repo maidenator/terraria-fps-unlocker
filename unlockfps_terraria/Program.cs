@@ -28,6 +28,7 @@ internal static class Program
             return;
         }
 
+        DarkTheme.EnableProcessDarkMode();
         ApplicationConfiguration.Initialize();
 
         var services = new ServiceCollection();

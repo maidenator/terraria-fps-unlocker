@@ -110,6 +110,7 @@ public class ProcessServiceTests
             FPSTarget = 240,
             UsePowerSave = true,
             PowerSaveFps = 20,
+            UiFps = 60,
             EnableInterpolation = true,
             InterpolateEntities = false,
             InterpolateGore = true,
@@ -140,6 +141,7 @@ public class ProcessServiceTests
         Assert.Equal("1", args[args.IndexOf("--gpu-light") + 1]);
 
         var parsed = TerrariaFpsStub.StubLaunchOptions.Parse(args.ToArray());
+        Assert.Equal(60, parsed.UiFps);
         Assert.False(parsed.EnableRtStagger);
         Assert.Equal(4, parsed.RtSliceCount);
         Assert.True(parsed.EnableGpuLighting);

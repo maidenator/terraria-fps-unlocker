@@ -32,28 +32,60 @@ namespace TerrariaFpsStub
         private static Type _effectType;
         private static Type _colorType;
         private static MethodInfo _colorWhiteGetter;
+        private static MethodInfo _colorMultiplyFloat;
         private static MethodInfo _lightingGetColor;
+        private static MethodInfo _lightingGetCornerColors;
         private static MethodInfo _lightingNotRetro;
+        private static Type _vertexColorsType;
+        private static FieldInfo _vcTopLeft, _vcTopRight, _vcBottomLeft, _vcBottomRight;
 
-        // Read by JIT-inlined IL transpilers in TileDrawing & WallDrawing
+        // Read by JIT-inlined IL transpilers in TileDrawing, WallDrawing & LiquidRenderer
         private static bool _renderingAlbedo;
         public static bool IsRenderingAlbedo => _renderingAlbedo;
 
-        // Tracks whether the currently committed tileTarget / wallTarget holds unlit albedo
+        // Tracks whether the currently committed tileTarget / wallTarget / water targets hold unlit albedo
         private static bool _tileTargetIsAlbedo;
         private static bool _wallTargetIsAlbedo;
+        private static bool _tile2TargetIsAlbedo;
+        private static bool _tile2GpuLightReady;
+        private static int _doDrawTile2SitesPatched;
+        private static bool _waterTargetIsAlbedo;
+        private static bool _backWaterTargetIsAlbedo;
+        private static bool _waterGpuLightReady;
+        private static int _doDrawWaterSitesPatched;
+        private static int _cornerColorsSitesPatched;
+        public static bool IsTile2GpuLightingReady => _tile2GpuLightReady;
+        public static bool Tile2TargetIsAlbedo => _tile2TargetIsAlbedo;
+        public static bool IsWaterGpuLightingReady => _waterGpuLightReady;
+        public static bool WaterTargetIsAlbedo => _waterTargetIsAlbedo;
+        public static bool BackWaterTargetIsAlbedo => _backWaterTargetIsAlbedo;
 
-        // Dirty flags + cached world-tile bounds of tileTarget / wallTarget for spatial dirty filtering
+        // Dirty flags + cached world-tile bounds of tileTarget / wallTarget / tile2Target for spatial dirty filtering
         private static volatile bool _lightMapDirty = true;
         private static volatile bool _tilesDirty = true;
         private static volatile bool _wallsDirty = true;
+        private static volatile bool _tile2Dirty = true;
+        // Paint can become ready between slices. A commit of the older job must not
+        // clear that notification; consume it only when planning the next redraw.
+        private static volatile bool _tilePaintPending, _wallPaintPending;
         private static bool _hasTileBounds;
         private static int _tileMinX, _tileMaxX, _tileMinY, _tileMaxY;
         private static bool _hasWallBounds;
         private static int _wallMinX, _wallMaxX, _wallMinY, _wallMaxY;
+        private static bool _wallTargetHasAnimatedWall;
+        private static readonly bool[] _animatedWallTypes = new bool[1024];
+        private static bool _hasAnimatedWallTable;
+        private static GpuLightingDelegates.HasAnimatedWallDelegate _hasAnimatedWallInBounds;
+        private static bool _tileTargetHasAnimatedTile;
+        private static readonly bool[] _animatedTileTypes = new bool[2048];
+        private static bool _hasAnimatedTileTable;
+        private static GpuLightingDelegates.HasAnimatedTileDelegate _hasAnimatedTileInBounds;
         private static bool _hasUploadedLightMap;
         private static int _tileCleanCycles;
         private static int _wallCleanCycles;
+        private static int _tile2CleanCycles;
+        private static bool _hasLastTile2Origin;
+        private static int _lastTile2OriginX, _lastTile2OriginY;
 
         // Active scroll strip override read by RenderTargetPacerHooks.GetScreenDrawAreaPostfix
         private static bool _scrollStripActive;
@@ -76,9 +108,13 @@ namespace TerrariaFpsStub
         private static GpuLightingDelegates.UploadTextureDelegate _uploadTexture;
         private static GpuLightingDelegates.TextureHealthDelegate _checkTexHealth;
         private static GpuLightingDelegates.BindLightParamsDelegate _bindParams;
+        private static GpuLightingDelegates.RestoreSamplerStateDelegate _restoreSamplerSlot1;
         private static GpuLightingDelegates.ReadWslBoundsDelegate _readWslBounds;
         private static GpuLightingDelegates.ReadCameraTargetOriginDelegate _readCamOrigin;
         private static GpuLightingDelegates.DrawWallTargetWithEffectDelegate _drawWallWithEffect;
+        private static GpuLightingDelegates.DrawWallTargetWithEffectDelegate _drawTile2WithEffect;
+        private static GpuLightingDelegates.DrawWallTargetWithEffectDelegate _drawWaterWithEffect;
+        private static GpuLightingDelegates.DrawWallTargetWithEffectDelegate _drawBackWaterWithEffect;
         private static GpuLightingDelegates.ExecuteScrollBlitDelegate _executeScrollBlit;
         private static GpuLightingDelegates.IsSolidLayerTileDelegate _isSolidLayerTile;
         private static GpuLightingDelegates.PruneTileEntityCachesDelegate _pruneTileEntityCaches;
@@ -91,8 +127,15 @@ namespace TerrariaFpsStub
         private static int _lastVisionMask;
         private static Func<object> _getTileTarget;
         private static Func<object> _getWallTarget;
+        private static Func<object> _getTile2Target;
+        private static Func<object> _getWaterTarget;
+        private static Func<object> _getBackWaterTarget;
 
         // Diagnostics
+        public static long GpuTile2Composites;
+        public static long SkippedTile2Rebuilds;
+        public static long GpuWaterComposites;
+        public static long GpuBackWaterComposites;
         public static bool Installed => _installed;
         internal static string RuntimeState => _shaderFailed ? "Failed" : !IsActiveNow ? "Suspended" :
             _lightEffect == null ? "Pending shader" : "Active";
@@ -131,15 +174,22 @@ namespace TerrariaFpsStub
             bool newL = _getUsingNewLighting != null && _getUsingNewLighting();
             bool dts = _getDrawToScreen != null && _getDrawToScreen();
             int vm = _getSpecialVisionMask != null ? _getSpecialVisionMask() : 0;
-            return $"active={IsActiveNow} shaderFailed={_shaderFailed} usingNew={newL} drawToScreen={dts} visionMask={vm} visionOverlay={_applySpecialVision != null} tileAlbedo={_tileTargetIsAlbedo} wallAlbedo={_wallTargetIsAlbedo}";
+            return $"active={IsActiveNow} shaderFailed={_shaderFailed} usingNew={newL} drawToScreen={dts} visionMask={vm} visionOverlay={_applySpecialVision != null} tileAlbedo={_tileTargetIsAlbedo} wallAlbedo={_wallTargetIsAlbedo} tile2Albedo={_tile2TargetIsAlbedo} waterAlbedo={_waterTargetIsAlbedo} backWaterAlbedo={_backWaterTargetIsAlbedo}";
         }
 
         public static void BeginAlbedoRender() => _renderingAlbedo = true;
         public static void EndAlbedoRender() => _renderingAlbedo = false;
 
+        /// <summary>
+        /// Primes the GPU LightMap shader and uploads the current LightMap during device recovery
+        /// so targets can be rebuilt directly as GPU-lit albedo in a single pass with zero flicker.
+        /// </summary>
+        public static bool TryPrimeForRecovery() => IsActiveNow && EnsureShaderAndLightMap();
+
         public static void NotifyTileTargetUpdated(bool isAlbedo, bool resetPeriodicCounter = true)
         {
             _tileTargetIsAlbedo = isAlbedo;
+            PostDrawTilesCacheHooks.Invalidate();
             if (isAlbedo)
             {
                 _tilesDirty = false;
@@ -151,6 +201,7 @@ namespace TerrariaFpsStub
             else
             {
                 _hasTileBounds = false;
+                _tileTargetHasAnimatedTile = false;
             }
         }
 
@@ -166,6 +217,7 @@ namespace TerrariaFpsStub
             else
             {
                 _hasWallBounds = false;
+                _wallTargetHasAnimatedWall = false;
             }
         }
 
@@ -183,24 +235,87 @@ namespace TerrariaFpsStub
             {
                 _wallMinX = minX; _wallMaxX = maxX; _wallMinY = minY; _wallMaxY = maxY;
                 _hasWallBounds = true;
+                _wallTargetHasAnimatedWall = _hasAnimatedWallTable && _hasAnimatedWallInBounds != null
+                    && _hasAnimatedWallInBounds(minX, maxX, minY, maxY, _animatedWallTypes);
             }
             else
             {
                 _tileMinX = minX; _tileMaxX = maxX; _tileMinY = minY; _tileMaxY = maxY;
                 _hasTileBounds = true;
+                _tileTargetHasAnimatedTile = _hasAnimatedTileTable && _hasAnimatedTileInBounds != null
+                    && _hasAnimatedTileInBounds(minX, maxX, minY, maxY, _animatedTileTypes);
             }
+        }
+
+        public static bool IsTile2Dirty => _tile2Dirty || _tilePaintPending;
+
+        public static void NotifyTile2TargetUpdated(bool isAlbedo)
+        {
+            _tile2TargetIsAlbedo = isAlbedo;
+            PostDrawTilesCacheHooks.Invalidate();
+            if (isAlbedo)
+            {
+                _tile2Dirty = false;
+                _tile2CleanCycles = 0;
+                object wsl = _getTile2Target?.Invoke();
+                if (wsl != null && _readWslBounds != null && _readWslBounds(wsl, out _, out _, out float px, out float py))
+                {
+                    _lastTile2OriginX = (int)Math.Round(px);
+                    _lastTile2OriginY = (int)Math.Round(py);
+                    _hasLastTile2Origin = true;
+                }
+            }
+            else
+            {
+                _hasLastTile2Origin = false;
+            }
+        }
+
+        public static bool ShouldSkipTile2Rebuild(object wsl)
+        {
+            if (!_tile2TargetIsAlbedo || !_tile2GpuLightReady || _tile2Dirty || _tilePaintPending)
+                return false;
+            if (++_tile2CleanCycles >= WallPeriodicRefreshCycles)
+                return false;
+            if (!_hasLastTile2Origin || _readWslBounds == null || _readCamOrigin == null)
+                return false;
+            object curRt = RenderTargetPacerHooks.GetWslTargetForGpuLight(wsl);
+            if (curRt == null) return false;
+            _readCamOrigin(curRt, out _, out _, out float newTargetX, out float newTargetY, out _, out _);
+            int nx = (int)Math.Round(newTargetX);
+            int ny = (int)Math.Round(newTargetY);
+            if (nx == _lastTile2OriginX && ny == _lastTile2OriginY)
+            {
+                SkippedTile2Rebuilds++;
+                return true;
+            }
+            return false;
+        }
+
+        public static void NotifyWaterTargetUpdated(bool isBackWater, bool isAlbedo)
+        {
+            if (isBackWater) _backWaterTargetIsAlbedo = isAlbedo;
+            else _waterTargetIsAlbedo = isAlbedo;
         }
 
         public static void NotifyTargetsResetToCpuLit()
         {
             _tileTargetIsAlbedo = false;
             _wallTargetIsAlbedo = false;
+            _tile2TargetIsAlbedo = false;
+            _waterTargetIsAlbedo = false;
+            _backWaterTargetIsAlbedo = false;
             _tilesDirty = true;
             _wallsDirty = true;
+            _tile2Dirty = true;
             _hasTileBounds = false;
             _hasWallBounds = false;
+            _tileTargetHasAnimatedTile = false;
+            _wallTargetHasAnimatedWall = false;
+            _hasLastTile2Origin = false;
             _tileCleanCycles = 0;
             _wallCleanCycles = 0;
+            _tile2CleanCycles = 0;
         }
 
         internal static void InvalidateGraphics()
@@ -227,6 +342,10 @@ namespace TerrariaFpsStub
             FullTilePlan = 0;
             GpuTileComposites = 0;
             GpuWallComposites = 0;
+            GpuTile2Composites = 0;
+            SkippedTile2Rebuilds = 0;
+            GpuWaterComposites = 0;
+            GpuBackWaterComposites = 0;
         }
 
         public static void Install(Harmony harmony, Assembly terrariaAsm, RuntimeSettings settings)
@@ -279,6 +398,7 @@ namespace TerrariaFpsStub
                 _uploadTexture = GpuLightingDelegates.BuildUploadLightTexture(mainType);
                 _checkTexHealth = GpuLightingDelegates.BuildTextureHealthChecker(mainType);
                 _bindParams = GpuLightingDelegates.BuildBindLightParams(mainType);
+                _restoreSamplerSlot1 = GpuLightingDelegates.BuildRestoreSamplerSlot1(mainType);
                 _readWslBounds = GpuLightingDelegates.BuildReadWslBounds(wslType);
                 _readCamOrigin = GpuLightingDelegates.BuildReadCameraTargetOrigin(mainType, rtType);
                 _drawWallWithEffect = GpuLightingDelegates.BuildDrawWallTargetWithEffect(mainType, wslType);
@@ -286,6 +406,10 @@ namespace TerrariaFpsStub
                 _isSolidLayerTile = GpuLightingDelegates.BuildIsSolidLayerTile(mainType, tdType);
                 _pruneTileEntityCaches = GpuLightingDelegates.BuildPruneTileEntityCaches(mainType, tdType);
                 _applySpecialVision = GpuLightingDelegates.BuildApplySpecialVisionOverlay(mainType, tdType);
+                _hasAnimatedWallInBounds = GpuLightingDelegates.BuildHasAnimatedWall(mainType);
+                ScanAnimatedWallTypes(mainType);
+                _hasAnimatedTileInBounds = GpuLightingDelegates.BuildHasAnimatedTile(mainType, tdType);
+                ScanAnimatedTileTypes(mainType);
 
                 if (_readAndPack == null || _createEffect == null || _createTexture == null || _uploadTexture == null
                     || _checkTexHealth == null || _bindParams == null || _readWslBounds == null
@@ -301,11 +425,32 @@ namespace TerrariaFpsStub
                 _getWallTarget = RenderTargetSliceDelegates.BuildStaticFieldGetter<object>(wallTargetField);
                 _getSpecialVisionMask = BuildGetSpecialVisionMask(mainType);
 
+                // A teleport can expose an unprepared paint variant. Terraria draws the
+                // base texture until a later PrepareAllRequests completes the holder.
+                var paint = terrariaAsm.GetType("Terraria.GameContent.TilePaintSystemV2", true);
+                harmony.Patch(paint.GetNestedType("TileRenderTargetHolder", BindingFlags.Public | BindingFlags.NonPublic)
+                    .GetMethod("Prepare", InstAny), postfix: new HarmonyMethod(typeof(GpuLightingHooks), nameof(TilePaintReady)));
+                harmony.Patch(paint.GetNestedType("WallRenderTargetHolder", BindingFlags.Public | BindingFlags.NonPublic)
+                    .GetMethod("Prepare", InstAny), postfix: new HarmonyMethod(typeof(GpuLightingHooks), nameof(WallPaintReady)));
+
+                // Server paint updates can reuse an already prepared texture.
+                var tilePaint = new HarmonyMethod(typeof(GpuLightingHooks), nameof(TilePaintChanged));
+                var wallPaint = new HarmonyMethod(typeof(GpuLightingHooks), nameof(WallPaintChanged));
+                harmony.Patch(wgType.GetMethod("paintTile", StaticAny), postfix: tilePaint);
+                harmony.Patch(wgType.GetMethod("paintCoatTile", StaticAny), postfix: tilePaint);
+                harmony.Patch(wgType.GetMethod("paintWall", StaticAny), postfix: wallPaint);
+                harmony.Patch(wgType.GetMethod("paintCoatWall", StaticAny), postfix: wallPaint);
+
                 // Patch rendering & compositing
                 PatchMethod(harmony, tdType.GetMethod("DrawBasicTile", InstAny), nameof(DrawBasicTileTranspiler));
                 PatchMethod(harmony, tdType.GetMethod("DrawSingleTile", InstAny), nameof(DrawSingleTileTranspiler));
                 PatchMethod(harmony, wdType.GetMethod("DrawWalls", InstAny), nameof(DrawWallsTranspiler));
                 PatchMethod(harmony, mainType.GetMethod("DoDraw_Tiles_Solid", InstAny), nameof(DoDrawTilesSolidTranspiler));
+                MethodInfo doDrawSolid = mainType.GetMethod("DoDraw_Tiles_Solid", InstAny);
+                if (doDrawSolid != null && _restoreSamplerSlot1 != null)
+                {
+                    harmony.Patch(doDrawSolid, postfix: new HarmonyMethod(typeof(GpuLightingHooks), nameof(DoDrawTilesSolidPostfix)));
+                }
                 PatchMethod(harmony, mainType.GetMethod("DoDraw_WallsAndBlacks", InstAny), nameof(DoDrawWallsAndBlacksTranspiler));
 
                 MethodInfo presentMethod = leType.GetMethod("Present", InstAny, null, Type.EmptyTypes, null);
@@ -329,6 +474,8 @@ namespace TerrariaFpsStub
                 }
 
                 _installed = true;
+                InstallTile2GpuLighting(harmony, mainType, wslType);
+                InstallWaterGpuLighting(harmony, terrariaAsm, mainType, tdType, lightingType, wslType);
                 StubLogger.Info("GpuLight: installed GPU-side LightMap compositing + 1-quad albedo + incremental scroll-strip cache.");
             }
             catch (Exception ex)
@@ -355,19 +502,150 @@ namespace TerrariaFpsStub
 
         private static void LightingPresentPostfix() => _lightMapDirty = true;
 
+        private static void ScanAnimatedWallTypes(Type mainType)
+        {
+            try
+            {
+                Array.Clear(_animatedWallTypes, 0, _animatedWallTypes.Length);
+                FieldInfo wfField = mainType.GetField("wallFrame", StaticAny);
+                FieldInfo wfcField = mainType.GetField("wallFrameCounter", StaticAny);
+                MethodInfo animateWalls = mainType.GetMethod("DoUpdate_AnimateWalls", StaticAny, null, Type.EmptyTypes, null)
+                    ?? mainType.GetMethod("DoUpdate_AnimateWalls", InstAny, null, Type.EmptyTypes, null);
+                if (animateWalls == null || (wfField == null && wfcField == null)) return;
+
+                var il = PatchProcessor.GetOriginalInstructions(animateWalls);
+                int count = 0;
+                for (int i = 0; i < il.Count - 1; i++)
+                {
+                    if (il[i].opcode != OpCodes.Ldsfld) continue;
+                    if (!Equals(il[i].operand, wfField) && !Equals(il[i].operand, wfcField)) continue;
+
+                    int id = -1;
+                    OpCode next = il[i + 1].opcode;
+                    if (next == OpCodes.Ldc_I4 && il[i + 1].operand is int iv) id = iv;
+                    else if (next == OpCodes.Ldc_I4_S && il[i + 1].operand is sbyte sb) id = sb;
+
+                    if (id > 0 && id < _animatedWallTypes.Length && !_animatedWallTypes[id])
+                    {
+                        _animatedWallTypes[id] = true;
+                        count++;
+                    }
+                }
+
+                _hasAnimatedWallTable = count > 0;
+                if (_hasAnimatedWallTable)
+                    StubLogger.Info($"GpuLight: detected {count} animated wall type(s) for full-rate wall animation.");
+            }
+            catch { }
+        }
+
+        private static int TryReadIntConstant(CodeInstruction ins)
+        {
+            OpCode op = ins.opcode;
+            if (op == OpCodes.Ldc_I4 && ins.operand is int iv) return iv;
+            if (op == OpCodes.Ldc_I4_S && ins.operand is sbyte sb) return sb;
+            if (op == OpCodes.Ldc_I4_0) return 0;
+            if (op == OpCodes.Ldc_I4_1) return 1;
+            if (op == OpCodes.Ldc_I4_2) return 2;
+            if (op == OpCodes.Ldc_I4_3) return 3;
+            if (op == OpCodes.Ldc_I4_4) return 4;
+            if (op == OpCodes.Ldc_I4_5) return 5;
+            if (op == OpCodes.Ldc_I4_6) return 6;
+            if (op == OpCodes.Ldc_I4_7) return 7;
+            if (op == OpCodes.Ldc_I4_8) return 8;
+            return -1;
+        }
+
+        private static void ScanAnimatedTileTypes(Type mainType)
+        {
+            try
+            {
+                Array.Clear(_animatedTileTypes, 0, _animatedTileTypes.Length);
+                FieldInfo tfField = mainType.GetField("tileFrame", StaticAny);
+                FieldInfo tfcField = mainType.GetField("tileFrameCounter", StaticAny);
+                if (tfField == null && tfcField == null) return;
+
+                int count = 0;
+                foreach (MethodInfo method in mainType.GetMethods(StaticAny | InstAny))
+                {
+                    if (method.Name != "AnimateTiles" && !method.Name.StartsWith("AnimateTiles_", StringComparison.Ordinal))
+                        continue;
+                    if (method.GetMethodBody() == null)
+                        continue;
+
+                    var il = PatchProcessor.GetOriginalInstructions(method);
+                    for (int i = 0; i < il.Count - 1; i++)
+                    {
+                        if (il[i].opcode != OpCodes.Ldsfld) continue;
+                        if (!Equals(il[i].operand, tfField) && !Equals(il[i].operand, tfcField)) continue;
+
+                        int id = TryReadIntConstant(il[i + 1]);
+                        if (id > 0 && id < _animatedTileTypes.Length && !_animatedTileTypes[id])
+                        {
+                            _animatedTileTypes[id] = true;
+                            count++;
+                        }
+                    }
+                }
+
+                // RainbowBrick cycles color via Main.DiscoColor rather than Main.tileFrame
+                Type tileIdType = mainType.Assembly.GetType("Terraria.ID.TileID", false);
+                FieldInfo rainbowField = tileIdType?.GetField("RainbowBrick", StaticAny);
+                if (rainbowField != null && rainbowField.IsLiteral)
+                {
+                    int rainbowId = Convert.ToInt32(rainbowField.GetRawConstantValue());
+                    if (rainbowId > 0 && rainbowId < _animatedTileTypes.Length && !_animatedTileTypes[rainbowId])
+                    {
+                        _animatedTileTypes[rainbowId] = true;
+                        count++;
+                    }
+                }
+
+                _hasAnimatedTileTable = count > 0;
+                if (_hasAnimatedTileTable)
+                    StubLogger.Info($"GpuLight: detected {count} animated tile type(s) for full-rate solid tile animation.");
+            }
+            catch { }
+        }
+
+        private static void TilePaintReady()
+        {
+            _tilePaintPending = true;
+            _tile2Dirty = true;
+        }
+        private static void WallPaintReady() => _wallPaintPending = true;
+
+        private static void TilePaintChanged(int __0, int __1, bool __result)
+        {
+            if (__result && (!_hasTileBounds || (__0 >= _tileMinX && __0 <= _tileMaxX && __1 >= _tileMinY && __1 <= _tileMaxY)))
+                TilePaintReady();
+        }
+
+        private static void WallPaintChanged(int __0, int __1, bool __result)
+        {
+            if (__result && (!_hasWallBounds || (__0 >= _wallMinX && __0 <= _wallMaxX && __1 >= _wallMinY && __1 <= _wallMaxY)))
+                WallPaintReady();
+        }
+
         private static void MarkTilesSqPostfix(int i, int j)
         {
             if (_hasTileBounds && (i < _tileMinX || i > _tileMaxX || j < _tileMinY || j > _tileMaxY))
                 return;
             if (_isSolidLayerTile != null && !_isSolidLayerTile(i, j))
+            {
+                _tile2Dirty = true;
                 return;
+            }
             _tilesDirty = true;
         }
 
         private static void MarkTilesAnyPostfix(int i, int j)
         {
             if (!_hasTileBounds || (i >= _tileMinX && i <= _tileMaxX && j >= _tileMinY && j <= _tileMaxY))
+            {
                 _tilesDirty = true;
+                _tile2Dirty = true;
+            }
         }
 
         private static void MarkWallsDirtyPostfix(int i, int j)
@@ -457,6 +735,12 @@ namespace TerrariaFpsStub
             return _lightEffect;
         }
 
+        private static void DoDrawTilesSolidPostfix()
+        {
+            if (_tileTargetIsAlbedo && IsActiveNow)
+                _restoreSamplerSlot1?.Invoke();
+        }
+
         /// <summary>
         /// Called by Main.DoDraw_WallsAndBlacks transpiler before vanilla wallTarget draw.
         /// Returns true if wallTarget was drawn with GPU LightMap shader.
@@ -474,7 +758,61 @@ namespace TerrariaFpsStub
                 out float sx, out float sy, out float ox, out float oy);
             _bindParams(_lightTexParam, _lightVecParam, _lightTexture, sx, sy, ox, oy);
             _drawWallWithEffect(_lightEffect);
+            _restoreSamplerSlot1?.Invoke();
             GpuWallComposites++;
+            return true;
+        }
+
+        /// <summary>
+        /// Called by Main.DoDraw_Tiles_NonSolid transpiler before vanilla tile2Target draw.
+        /// Returns true if tile2Target was drawn with GPU LightMap shader.
+        /// </summary>
+        public static bool TryDrawTile2TargetGpuLit()
+        {
+            if (!_tile2TargetIsAlbedo || !_tile2GpuLightReady || !IsActiveNow) return false;
+            if (!EnsureShaderAndLightMap()) return false;
+
+            object wsl = _getTile2Target();
+            if (!_readWslBounds(wsl, out int tw, out int th, out float px, out float py))
+                return false;
+
+            GpuLightingMath.ComputeLightTransform(tw, th, px, py, _areaX, _areaY, _lightW, _lightH,
+                out float sx, out float sy, out float ox, out float oy);
+            _bindParams(_lightTexParam, _lightVecParam, _lightTexture, sx, sy, ox, oy);
+            _drawTile2WithEffect(_lightEffect);
+            _restoreSamplerSlot1?.Invoke();
+            GpuTile2Composites++;
+            return true;
+        }
+
+        /// <summary>
+        /// Called by Main.DoDraw transpiler before vanilla waterTarget / backWaterTarget draw.
+        /// Returns true if the target was drawn with GPU LightMap shader.
+        /// </summary>
+        public static bool TryDrawWaterTargetGpuLit(bool isBackWater)
+        {
+            bool isAlbedo = isBackWater ? _backWaterTargetIsAlbedo : _waterTargetIsAlbedo;
+            if (!isAlbedo || !_waterGpuLightReady || !IsActiveNow) return false;
+            if (!EnsureShaderAndLightMap()) return false;
+
+            object wsl = isBackWater ? _getBackWaterTarget() : _getWaterTarget();
+            if (!_readWslBounds(wsl, out int tw, out int th, out float px, out float py))
+                return false;
+
+            GpuLightingMath.ComputeLightTransform(tw, th, px, py, _areaX, _areaY, _lightW, _lightH,
+                out float sx, out float sy, out float ox, out float oy);
+            _bindParams(_lightTexParam, _lightVecParam, _lightTexture, sx, sy, ox, oy);
+            if (isBackWater)
+            {
+                _drawBackWaterWithEffect(_lightEffect);
+                GpuBackWaterComposites++;
+            }
+            else
+            {
+                _drawWaterWithEffect(_lightEffect);
+                GpuWaterComposites++;
+            }
+            _restoreSamplerSlot1?.Invoke();
             return true;
         }
 
@@ -501,18 +839,21 @@ namespace TerrariaFpsStub
             newScreenW = 0; newScreenH = 0;
 
             bool isAlbedo = isWall ? _wallTargetIsAlbedo : _tileTargetIsAlbedo;
+            if (isWall && _wallPaintPending)
+            {
+                _wallPaintPending = false;
+                _wallsDirty = true;
+            }
+            else if (!isWall && _tilePaintPending)
+            {
+                _tilePaintPending = false;
+                _tilesDirty = true;
+            }
             bool isDirty = isWall ? _wallsDirty : _tilesDirty;
+            bool hasAnimated = isWall ? _wallTargetHasAnimatedWall : _tileTargetHasAnimatedTile;
             if (!isAlbedo || isDirty)
             {
                 if (!isWall && isDirty) FullTileDirty++;
-                return AlbedoUpdateAction.FullRebuild;
-            }
-
-            int cycles = isWall ? ++_wallCleanCycles : ++_tileCleanCycles;
-            int maxCycles = isWall ? WallPeriodicRefreshCycles : TilePeriodicRefreshCycles;
-            if (cycles >= maxCycles)
-            {
-                if (!isWall) FullTilePeriodic++;
                 return AlbedoUpdateAction.FullRebuild;
             }
 
@@ -530,8 +871,21 @@ namespace TerrariaFpsStub
 
             if (dx == 0 && dy == 0)
             {
+                // When standing still with animated walls or solid tiles on screen, rebuild at full
+                // 15 Hz so animations run at vanilla speed instead of freezing.
+                if (hasAnimated)
+                    return AlbedoUpdateAction.FullRebuild;
+
                 if (isWall) SkippedWallRebuilds++; else SkippedTileRebuilds++;
                 return AlbedoUpdateAction.None;
+            }
+
+            int cycles = isWall ? ++_wallCleanCycles : ++_tileCleanCycles;
+            int maxCycles = hasAnimated ? 6 : (isWall ? WallPeriodicRefreshCycles : TilePeriodicRefreshCycles);
+            if (cycles >= maxCycles)
+            {
+                if (!isWall) FullTilePeriodic++;
+                return AlbedoUpdateAction.FullRebuild;
             }
 
             // Compute full tile loop bounds covered by the new target origin
@@ -871,6 +1225,290 @@ namespace TerrariaFpsStub
             }
 
             StubLogger.Info($"GpuLight: DoDraw_WallsAndBlacks transpiler patched {patched} site(s).");
+            return list;
+        }
+
+        private static void InstallTile2GpuLighting(Harmony harmony, Type mainType, Type wslType)
+        {
+            try
+            {
+                FieldInfo tile2Field = mainType.GetField("tile2Target", StaticAny);
+                MethodInfo doDrawNonSolid = mainType.GetMethod("DoDraw_Tiles_NonSolid", InstAny);
+                if (tile2Field == null || doDrawNonSolid == null)
+                {
+                    StubLogger.Warn("GpuLight.Tile2: missing tile2Target or DoDraw_Tiles_NonSolid; skipped.");
+                    return;
+                }
+
+                _drawTile2WithEffect = GpuLightingDelegates.BuildDrawLayerTargetWithEffect(mainType, wslType, "tile2Target");
+                _getTile2Target = RenderTargetSliceDelegates.BuildStaticFieldGetter<object>(tile2Field);
+                if (_drawTile2WithEffect == null || _getTile2Target == null)
+                {
+                    StubLogger.Warn("GpuLight.Tile2: failed to compile tile2Target composite delegate; skipped.");
+                    return;
+                }
+
+                _doDrawTile2SitesPatched = 0;
+                harmony.Patch(doDrawNonSolid, transpiler: new HarmonyMethod(typeof(GpuLightingHooks), nameof(DoDrawTilesNonSolidTranspiler)));
+
+                if (_doDrawTile2SitesPatched == 1)
+                {
+                    _tile2GpuLightReady = true;
+                    StubLogger.Info("GpuLight.Tile2: enabled GPU LightMap compositing for tile2Target (non-solid tiles).");
+                }
+                else
+                {
+                    StubLogger.Warn($"GpuLight.Tile2: incomplete patch (sites={_doDrawTile2SitesPatched}); staying CPU-lit.");
+                }
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn("GpuLight.Tile2: failed to install; staying CPU-lit: " + ex.Message);
+            }
+        }
+
+        private static IEnumerable<CodeInstruction> DoDrawTilesNonSolidTranspiler(IEnumerable<CodeInstruction> instructions, ILGenerator ilGen)
+        {
+            MethodInfo tryDrawTile2 = typeof(GpuLightingHooks).GetMethod(nameof(TryDrawTile2TargetGpuLit), StaticAny);
+            var list = new List<CodeInstruction>(instructions);
+            int patched = 0;
+
+            for (int i = 0; i < list.Count - 10; i++)
+            {
+                if (list[i].opcode == OpCodes.Ldsfld && list[i].operand is FieldInfo sbFi && sbFi.Name == "spriteBatch"
+                    && list[i + 1].opcode == OpCodes.Ldsfld && list[i + 1].operand is FieldInfo t2Fi && t2Fi.Name == "tile2Target")
+                {
+                    int afterDrawIdx = -1;
+                    for (int j = i + 2; j < Math.Min(i + 14, list.Count); j++)
+                    {
+                        if (list[j].opcode == OpCodes.Callvirt && list[j].operand is MethodInfo dmi && dmi.Name == "Draw")
+                        {
+                            afterDrawIdx = j + 1;
+                            break;
+                        }
+                    }
+
+                    if (afterDrawIdx > i && afterDrawIdx < list.Count)
+                    {
+                        Label afterDraw = ilGen.DefineLabel();
+                        list[afterDrawIdx].labels.Add(afterDraw);
+
+                        var callTry = new CodeInstruction(OpCodes.Call, tryDrawTile2);
+                        callTry.labels.AddRange(list[i].labels);
+                        callTry.blocks.AddRange(list[i].blocks);
+                        list[i].labels.Clear();
+                        list[i].blocks.Clear();
+
+                        list.Insert(i, new CodeInstruction(OpCodes.Brtrue_S, afterDraw));
+                        list.Insert(i, callTry);
+                        patched++;
+                        break;
+                    }
+                }
+            }
+
+            _doDrawTile2SitesPatched = patched;
+            StubLogger.Info($"GpuLight.Tile2: DoDraw_Tiles_NonSolid transpiler patched {patched} site(s).");
+            return list;
+        }
+
+        private static void InstallWaterGpuLighting(
+            Harmony harmony,
+            Assembly terrariaAsm,
+            Type mainType,
+            Type tdType,
+            Type lightingType,
+            Type wslType)
+        {
+            try
+            {
+                FieldInfo waterField = mainType.GetField("waterTarget", StaticAny);
+                FieldInfo backWaterField = mainType.GetField("backWaterTarget", StaticAny);
+                Type lrType = terrariaAsm.GetType("Terraria.GameContent.Liquid.LiquidRenderer", false);
+                if (waterField == null || backWaterField == null || lrType == null)
+                {
+                    StubLogger.Warn("GpuLight.Water: missing waterTarget/backWaterTarget/LiquidRenderer; skipped.");
+                    return;
+                }
+
+                foreach (MethodInfo m in lightingType.GetMethods(StaticAny))
+                {
+                    if (m.Name == "GetCornerColors" && m.GetParameters().Length == 4)
+                    {
+                        _lightingGetCornerColors = m;
+                        break;
+                    }
+                }
+                _vertexColorsType = _lightingGetCornerColors?.GetParameters()[2].ParameterType.GetElementType();
+                _vcTopLeft = _vertexColorsType?.GetField("TopLeftColor", InstAny);
+                _vcTopRight = _vertexColorsType?.GetField("TopRightColor", InstAny);
+                _vcBottomLeft = _vertexColorsType?.GetField("BottomLeftColor", InstAny);
+                _vcBottomRight = _vertexColorsType?.GetField("BottomRightColor", InstAny);
+                _colorMultiplyFloat = _colorType?.GetMethod("op_Multiply", StaticAny, null, new[] { _colorType, typeof(float) }, null);
+
+                MethodInfo drawNormal = lrType.GetMethod("DrawNormalLiquids", InstAny);
+                MethodInfo drawBehindTile = tdType.GetMethod("DrawTile_LiquidBehindTile", InstAny);
+                MethodInfo doDraw = mainType.GetMethod("DoDraw", InstAny);
+
+                if (_lightingGetCornerColors == null || _vertexColorsType == null
+                    || _vcTopLeft == null || _vcTopRight == null || _vcBottomLeft == null || _vcBottomRight == null
+                    || _colorMultiplyFloat == null || drawNormal == null || drawBehindTile == null || doDraw == null)
+                {
+                    StubLogger.Warn("GpuLight.Water: missing GetCornerColors/VertexColors/draw methods; skipped.");
+                    return;
+                }
+
+                _drawWaterWithEffect = GpuLightingDelegates.BuildDrawLayerTargetWithEffect(mainType, wslType, "waterTarget");
+                _drawBackWaterWithEffect = GpuLightingDelegates.BuildDrawLayerTargetWithEffect(mainType, wslType, "backWaterTarget");
+                _getWaterTarget = RenderTargetSliceDelegates.BuildStaticFieldGetter<object>(waterField);
+                _getBackWaterTarget = RenderTargetSliceDelegates.BuildStaticFieldGetter<object>(backWaterField);
+
+                if (_drawWaterWithEffect == null || _drawBackWaterWithEffect == null
+                    || _getWaterTarget == null || _getBackWaterTarget == null)
+                {
+                    StubLogger.Warn("GpuLight.Water: failed to compile water composite delegates; skipped.");
+                    return;
+                }
+
+                _cornerColorsSitesPatched = 0;
+                _doDrawWaterSitesPatched = 0;
+
+                harmony.Patch(drawNormal, transpiler: new HarmonyMethod(typeof(GpuLightingHooks), nameof(DrawNormalLiquidsTranspiler)));
+                harmony.Patch(drawBehindTile, transpiler: new HarmonyMethod(typeof(GpuLightingHooks), nameof(DrawTileLiquidBehindTranspiler)));
+                harmony.Patch(doDraw, transpiler: new HarmonyMethod(typeof(GpuLightingHooks), nameof(DoDrawWaterTargetsTranspiler)));
+
+                if (_doDrawWaterSitesPatched == 2 && _cornerColorsSitesPatched >= 2)
+                {
+                    _waterGpuLightReady = true;
+                    StubLogger.Info($"GpuLight.Water: enabled GPU LightMap compositing for waterTarget + backWaterTarget (cornerSites={_cornerColorsSitesPatched}, drawSites={_doDrawWaterSitesPatched}).");
+                }
+                else
+                {
+                    StubLogger.Warn($"GpuLight.Water: incomplete patch (cornerSites={_cornerColorsSitesPatched}, drawSites={_doDrawWaterSitesPatched}); staying CPU-lit.");
+                }
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn("GpuLight.Water: failed to install; staying CPU-lit: " + ex.Message);
+            }
+        }
+
+        private static IEnumerable<CodeInstruction> DrawNormalLiquidsTranspiler(IEnumerable<CodeInstruction> instructions, ILGenerator ilGen)
+            => ReplaceGetCornerColorsCalls(instructions, ilGen, "DrawNormalLiquids");
+
+        private static IEnumerable<CodeInstruction> DrawTileLiquidBehindTranspiler(IEnumerable<CodeInstruction> instructions, ILGenerator ilGen)
+            => ReplaceGetCornerColorsCalls(instructions, ilGen, "DrawTile_LiquidBehindTile");
+
+        private static IEnumerable<CodeInstruction> ReplaceGetCornerColorsCalls(IEnumerable<CodeInstruction> instructions, ILGenerator ilGen, string tag)
+        {
+            MethodInfo isAlbedoGetter = typeof(GpuLightingHooks).GetProperty(nameof(IsRenderingAlbedo), StaticAny).GetGetMethod(true);
+            LocalBuilder locScale = ilGen.DeclareLocal(typeof(float));
+            LocalBuilder locAddr = ilGen.DeclareLocal(_vertexColorsType.MakeByRefType());
+            LocalBuilder locColor = ilGen.DeclareLocal(_colorType);
+
+            var list = new List<CodeInstruction>();
+            int patched = 0;
+
+            foreach (var ins in instructions)
+            {
+                if (ins.opcode == OpCodes.Call && Equals(ins.operand, _lightingGetCornerColors))
+                {
+                    Label callOrigLabel = ilGen.DefineLabel();
+                    Label doneLabel = ilGen.DefineLabel();
+
+                    var check = new CodeInstruction(OpCodes.Call, isAlbedoGetter);
+                    check.labels.AddRange(ins.labels);
+                    ins.labels.Clear();
+
+                    list.Add(check);
+                    list.Add(new CodeInstruction(OpCodes.Brfalse, callOrigLabel));
+                    // Stack: centerX (int), centerY (int), &vertices (VertexColors&), scale (float)
+                    list.Add(new CodeInstruction(OpCodes.Stloc, locScale));
+                    list.Add(new CodeInstruction(OpCodes.Stloc, locAddr));
+                    list.Add(new CodeInstruction(OpCodes.Pop)); // pop centerY
+                    list.Add(new CodeInstruction(OpCodes.Pop)); // pop centerX
+                    list.Add(new CodeInstruction(OpCodes.Call, _colorWhiteGetter));
+                    list.Add(new CodeInstruction(OpCodes.Ldloc, locScale));
+                    list.Add(new CodeInstruction(OpCodes.Call, _colorMultiplyFloat));
+                    list.Add(new CodeInstruction(OpCodes.Stloc, locColor));
+                    list.Add(new CodeInstruction(OpCodes.Ldloc, locAddr));
+                    list.Add(new CodeInstruction(OpCodes.Ldloc, locColor));
+                    list.Add(new CodeInstruction(OpCodes.Stfld, _vcTopLeft));
+                    list.Add(new CodeInstruction(OpCodes.Ldloc, locAddr));
+                    list.Add(new CodeInstruction(OpCodes.Ldloc, locColor));
+                    list.Add(new CodeInstruction(OpCodes.Stfld, _vcTopRight));
+                    list.Add(new CodeInstruction(OpCodes.Ldloc, locAddr));
+                    list.Add(new CodeInstruction(OpCodes.Ldloc, locColor));
+                    list.Add(new CodeInstruction(OpCodes.Stfld, _vcBottomLeft));
+                    list.Add(new CodeInstruction(OpCodes.Ldloc, locAddr));
+                    list.Add(new CodeInstruction(OpCodes.Ldloc, locColor));
+                    list.Add(new CodeInstruction(OpCodes.Stfld, _vcBottomRight));
+                    list.Add(new CodeInstruction(OpCodes.Br, doneLabel));
+
+                    ins.labels.Add(callOrigLabel);
+                    list.Add(ins);
+
+                    var nop = new CodeInstruction(OpCodes.Nop);
+                    nop.labels.Add(doneLabel);
+                    list.Add(nop);
+                    patched++;
+                }
+                else
+                {
+                    list.Add(ins);
+                }
+            }
+
+            _cornerColorsSitesPatched += patched;
+            StubLogger.Info($"GpuLight.Water: {tag} GetCornerColors transpiler patched {patched} call(s).");
+            return list;
+        }
+
+        private static IEnumerable<CodeInstruction> DoDrawWaterTargetsTranspiler(IEnumerable<CodeInstruction> instructions, ILGenerator ilGen)
+        {
+            MethodInfo tryDrawWater = typeof(GpuLightingHooks).GetMethod(nameof(TryDrawWaterTargetGpuLit), StaticAny);
+            var list = new List<CodeInstruction>(instructions);
+            int patched = 0;
+
+            for (int i = 0; i < list.Count - 10; i++)
+            {
+                if (list[i].opcode == OpCodes.Ldsfld && list[i].operand is FieldInfo sbFi && sbFi.Name == "spriteBatch"
+                    && list[i + 1].opcode == OpCodes.Ldsfld && list[i + 1].operand is FieldInfo wtFi
+                    && (wtFi.Name == "waterTarget" || wtFi.Name == "backWaterTarget"))
+                {
+                    bool isBackWater = wtFi.Name == "backWaterTarget";
+                    int afterDrawIdx = -1;
+                    for (int j = i + 2; j < Math.Min(i + 14, list.Count); j++)
+                    {
+                        if (list[j].opcode == OpCodes.Callvirt && list[j].operand is MethodInfo dmi && dmi.Name == "Draw")
+                        {
+                            afterDrawIdx = j + 1;
+                            break;
+                        }
+                    }
+
+                    if (afterDrawIdx > i && afterDrawIdx < list.Count)
+                    {
+                        Label afterWaterDraw = ilGen.DefineLabel();
+                        list[afterDrawIdx].labels.Add(afterWaterDraw);
+
+                        var loadFlag = new CodeInstruction(isBackWater ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+                        loadFlag.labels.AddRange(list[i].labels);
+                        loadFlag.blocks.AddRange(list[i].blocks);
+                        list[i].labels.Clear();
+                        list[i].blocks.Clear();
+
+                        list.Insert(i, new CodeInstruction(OpCodes.Brtrue, afterWaterDraw));
+                        list.Insert(i, new CodeInstruction(OpCodes.Call, tryDrawWater));
+                        list.Insert(i, loadFlag);
+                        patched++;
+                        i += 3;
+                    }
+                }
+            }
+
+            _doDrawWaterSitesPatched = patched;
+            StubLogger.Info($"GpuLight.Water: DoDraw transpiler patched {patched} site(s).");
             return list;
         }
     }

@@ -142,6 +142,7 @@ namespace TerrariaFpsStub
         public int ResolutionWidth, ResolutionHeight;
         public volatile int TargetFps = 144;
         public volatile bool PowerSaveEnabled = true;
+        public volatile int UiFps;
         public volatile int PowerSaveFps = 30;
         public volatile bool EnableInterpolation = true;
         public volatile bool InterpolateEntities = true;
@@ -154,6 +155,10 @@ namespace TerrariaFpsStub
         public volatile bool EnableRtStagger = true;
         public volatile int RtSliceCount = 0;
         public volatile bool EnableGpuLighting = false;
+        public volatile bool EnableWaterOpt = true;
+        public volatile bool EnableParticleCache = true;
+        public volatile bool EnableEntityOpt = true;
+        public volatile bool EnableTextCache = true;
         public bool VanillaBaseline = false; // Launch only: disables all perf opts (lighting cadence, GC latency, RT stagger/slice, GPU light, scratch/9-slice).
         public BenchLaunchOptions Bench = null; // Launch only, null during normal play.
 
@@ -179,11 +184,13 @@ namespace TerrariaFpsStub
 
         internal string DescribeSettings()
         {
-            return $"Settings: launch requests Resolution={(ResolutionWidth > 0 ? $"{ResolutionWidth}x{ResolutionHeight}" : "Terraria")} TargetFps={TargetFps} PowerSaveEnabled={PowerSaveEnabled} PowerSaveFps={PowerSaveFps} " +
+            return $"Settings: launch requests Resolution={(ResolutionWidth > 0 ? $"{ResolutionWidth}x{ResolutionHeight}" : "Terraria")} TargetFps={TargetFps} PowerSaveEnabled={PowerSaveEnabled} PowerSaveFps={PowerSaveFps} UiFps={UiFps} " +
                 $"DisableVSync={DisableVSync} ForceFrameSkipOff={ForceFrameSkipOff} EnableInterpolation={EnableInterpolation} " +
                 $"InterpolateEntities={InterpolateEntities} InterpolateGore={InterpolateGore} EnableProfiler={EnableProfiler} " +
                 $"EnableTileScratch={EnableTileScratch} EnableNineSliceBatch={EnableNineSliceBatch} EnableRtStagger={EnableRtStagger} " +
-                $"RtSliceCount={RtSliceCount} EnableGpuLighting={EnableGpuLighting} VanillaBaseline={VanillaBaseline} Benchmark={Bench?.Enabled == true}";
+                $"RtSliceCount={RtSliceCount} EnableGpuLighting={EnableGpuLighting} EnableWaterOpt={EnableWaterOpt} " +
+                $"EnableParticleCache={EnableParticleCache} EnableEntityOpt={EnableEntityOpt} EnableTextCache={EnableTextCache} " +
+                $"VanillaBaseline={VanillaBaseline} Benchmark={Bench?.Enabled == true}";
         }
 
         public int GetEffectiveTargetFps()

@@ -80,6 +80,59 @@ public class RenderTargetSchedulerTests
     }
 
     [Fact]
+    public void EnqueueFromRenderCount_ThrottlesWaterWhenDivisorSet_AndOffscreenResetsPhase()
+    {
+        var sched = new RenderTargetScheduler();
+        int waterEnqueued = 0, backWaterEnqueued = 0;
+
+        for (int i = 0; i < 9; i++)
+        {
+            sched.EnqueueFromRenderCount(1, waterThrottleDivisor: 3);
+            if (sched.DequeueNext() == RenderTargetJob.Water) waterEnqueued++;
+            sched.EnqueueFromRenderCount(2, waterThrottleDivisor: 3);
+            RenderTargetJob j;
+            while ((j = sched.DequeueNext()) != RenderTargetJob.None)
+            {
+                if (j == RenderTargetJob.BackWater) backWaterEnqueued++;
+            }
+        }
+
+        Assert.Equal(3, waterEnqueued);
+        Assert.Equal(3, backWaterEnqueued);
+
+        // Offscreen water completion delays the next scheduled water enqueue
+        sched.NotifyOffscreenWaterCompleted(isBackWater: false);
+        sched.EnqueueFromRenderCount(1, waterThrottleDivisor: 3);
+        Assert.Equal(RenderTargetJob.None, sched.DequeueNext());
+    }
+
+    [Fact]
+    public void EnqueueFromRenderCount_ThrottlesTile2WhenDivisorSet_AndOffscreenResetsPhase()
+    {
+        var sched = new RenderTargetScheduler();
+        int tile2Enqueued = 0;
+
+        for (int i = 0; i < 9; i++)
+        {
+            sched.EnqueueFromRenderCount(3, waterThrottleDivisor: 1, tile2ThrottleDivisor: 3);
+            RenderTargetJob j;
+            while ((j = sched.DequeueNext()) != RenderTargetJob.None)
+            {
+                if (j == RenderTargetJob.Tile2) tile2Enqueued++;
+            }
+        }
+
+        Assert.Equal(3, tile2Enqueued);
+
+        sched.NotifyOffscreenTile2Completed();
+        sched.EnqueueFromRenderCount(3, waterThrottleDivisor: 1, tile2ThrottleDivisor: 3);
+        var jobs = new List<RenderTargetJob>();
+        RenderTargetJob next;
+        while ((next = sched.DequeueNext()) != RenderTargetJob.None) jobs.Add(next);
+        Assert.DoesNotContain(RenderTargetJob.Tile2, jobs);
+    }
+
+    [Fact]
     public void Reset_ClearsQueueAndMask()
     {
         var sched = new RenderTargetScheduler();

@@ -25,12 +25,15 @@ namespace TerrariaFpsStub
         internal delegate void UploadTextureDelegate(object texture, uint[] data, int count);
         internal delegate bool TextureHealthDelegate(object texture, out int width, out int height);
         internal delegate void BindLightParamsDelegate(object texParam, object vecParam, object lightTex, float sx, float sy, float ox, float oy);
+        internal delegate void RestoreSamplerStateDelegate();
         internal delegate bool ReadWslBoundsDelegate(object wsl, out int width, out int height, out float posX, out float posY);
         internal delegate void ReadCameraTargetOriginDelegate(object rt, out float screenX, out float screenY, out float targetX, out float targetY, out int newW, out int newH);
         internal delegate void DrawWallTargetWithEffectDelegate(object lightEffect);
         internal delegate bool IsSolidLayerTileDelegate(int x, int y);
         internal delegate void PruneTileEntityCachesDelegate(int minX, int maxX, int minY, int maxY);
         internal delegate void ApplySpecialVisionOverlayDelegate(uint[] pixels, int areaX, int areaY, int width, int height, int visionMask);
+        internal delegate bool HasAnimatedWallDelegate(int minX, int maxX, int minY, int maxY, bool[] animatedWallFlags);
+        internal delegate bool HasAnimatedTileDelegate(int minX, int maxX, int minY, int maxY, bool[] animatedTileFlags);
 
         internal delegate void ExecuteScrollBlitDelegate(
             object srcRt,
@@ -391,6 +394,292 @@ namespace TerrariaFpsStub
             return (BindLightParamsDelegate)dm.CreateDelegate(typeof(BindLightParamsDelegate));
         }
 
+        /// <summary>
+        /// Restores GraphicsDevice.Textures[1] = null and GraphicsDevice.SamplerStates[1] = SamplerState.LinearWrap
+        /// after GpuLightComposite.fx finishes. Strange Dyes (ArmorShaderData) bind their noise texture to
+        /// Textures[1] without resetting SamplerStates[1], so leaving LinearClamp bound breaks scrolling dye UVs.
+        /// </summary>
+        internal static RestoreSamplerStateDelegate BuildRestoreSamplerSlot1(Type mainType)
+        {
+            FieldInfo mainInst = mainType.GetField("instance", StaticAny);
+            MethodInfo getGd = mainType.GetProperty("GraphicsDevice", InstAny)?.GetGetMethod(true);
+            if (mainInst == null || getGd == null) return null;
+
+            Type gdType = getGd.ReturnType;
+            Assembly xnaGfx = gdType.Assembly;
+            MethodInfo getTextures = gdType.GetProperty("Textures", InstAny)?.GetGetMethod(true);
+            MethodInfo getSamplers = gdType.GetProperty("SamplerStates", InstAny)?.GetGetMethod(true);
+            Type texType = xnaGfx.GetType("Microsoft.Xna.Framework.Graphics.Texture", false);
+            Type samplerType = xnaGfx.GetType("Microsoft.Xna.Framework.Graphics.SamplerState", false);
+            FieldInfo linearWrap = samplerType?.GetField("LinearWrap", StaticAny);
+            MethodInfo setTexItem = getTextures?.ReturnType.GetMethod("set_Item", InstAny, null, new[] { typeof(int), texType }, null);
+            MethodInfo setSamplerItem = getSamplers?.ReturnType.GetMethod("set_Item", InstAny, null, new[] { typeof(int), samplerType }, null);
+
+            if (getTextures == null || getSamplers == null || texType == null || samplerType == null
+                || linearWrap == null || setTexItem == null || setSamplerItem == null)
+                return null;
+
+            var dm = new DynamicMethod("GpuRestoreSamplerSlot1", typeof(void), Type.EmptyTypes, mainType, true);
+            ILGenerator il = dm.GetILGenerator();
+            LocalBuilder locGd = il.DeclareLocal(gdType);
+            Label done = il.DefineLabel();
+
+            il.Emit(OpCodes.Ldsfld, mainInst);
+            il.Emit(OpCodes.Brfalse_S, done);
+            il.Emit(OpCodes.Ldsfld, mainInst);
+            il.Emit(OpCodes.Callvirt, getGd);
+            il.Emit(OpCodes.Stloc, locGd);
+            il.Emit(OpCodes.Ldloc, locGd);
+            il.Emit(OpCodes.Brfalse_S, done);
+
+            // gd.Textures[1] = null;
+            il.Emit(OpCodes.Ldloc, locGd);
+            il.Emit(OpCodes.Callvirt, getTextures);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Callvirt, setTexItem);
+
+            // gd.SamplerStates[1] = SamplerState.LinearWrap;
+            il.Emit(OpCodes.Ldloc, locGd);
+            il.Emit(OpCodes.Callvirt, getSamplers);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Ldsfld, linearWrap);
+            il.Emit(OpCodes.Callvirt, setSamplerItem);
+
+            il.MarkLabel(done);
+            il.Emit(OpCodes.Ret);
+            return (RestoreSamplerStateDelegate)dm.CreateDelegate(typeof(RestoreSamplerStateDelegate));
+        }
+
+        /// <summary>
+        /// Scans Main.tile[x, y].wall across [minX..maxX] x [minY..maxY] and returns true as soon
+        /// as any animated wall type (from Main.DoUpdate_AnimateWalls) is encountered.
+        /// Zero allocations; short-circuits on the first animated wall tile.
+        /// </summary>
+        internal static HasAnimatedWallDelegate BuildHasAnimatedWall(Type mainType)
+        {
+            FieldInfo tileField = mainType.GetField("tile", StaticAny);
+            FieldInfo maxXField = mainType.GetField("maxTilesX", StaticAny);
+            FieldInfo maxYField = mainType.GetField("maxTilesY", StaticAny);
+            MethodInfo arrGet = tileField?.FieldType.GetMethod("Get", InstAny, null, new[] { typeof(int), typeof(int) }, null);
+            Type tileType = arrGet?.ReturnType;
+            FieldInfo wallField = tileType?.GetField("wall", InstAny);
+            if (tileField == null || maxXField == null || maxYField == null || arrGet == null || tileType == null || wallField == null)
+                return null;
+
+            var dm = new DynamicMethod(
+                "GpuHasAnimatedWall",
+                typeof(bool),
+                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool[]) },
+                mainType,
+                true);
+
+            ILGenerator il = dm.GetILGenerator();
+            LocalBuilder locTiles = il.DeclareLocal(tileField.FieldType);
+            LocalBuilder locX0 = il.DeclareLocal(typeof(int));
+            LocalBuilder locX1 = il.DeclareLocal(typeof(int));
+            LocalBuilder locY0 = il.DeclareLocal(typeof(int));
+            LocalBuilder locY1 = il.DeclareLocal(typeof(int));
+            LocalBuilder locX = il.DeclareLocal(typeof(int));
+            LocalBuilder locY = il.DeclareLocal(typeof(int));
+            LocalBuilder locTile = il.DeclareLocal(tileType);
+            LocalBuilder locWall = il.DeclareLocal(typeof(int));
+            LocalBuilder locFlagsLen = il.DeclareLocal(typeof(int));
+
+            Label retFalse = il.DefineLabel();
+            Label x0Ok = il.DefineLabel(), x1Ok = il.DefineLabel(), y0Ok = il.DefineLabel(), y1Ok = il.DefineLabel();
+            Label loopXCond = il.DefineLabel(), loopXBody = il.DefineLabel(), loopXNext = il.DefineLabel();
+            Label loopYCond = il.DefineLabel(), loopYBody = il.DefineLabel(), loopYNext = il.DefineLabel();
+
+            il.Emit(OpCodes.Ldsfld, tileField); il.Emit(OpCodes.Stloc, locTiles);
+            il.Emit(OpCodes.Ldloc, locTiles); il.Emit(OpCodes.Brfalse, retFalse);
+            il.Emit(OpCodes.Ldarg_S, (byte)4); il.Emit(OpCodes.Brfalse, retFalse);
+            il.Emit(OpCodes.Ldarg_S, (byte)4); il.Emit(OpCodes.Ldlen); il.Emit(OpCodes.Conv_I4); il.Emit(OpCodes.Stloc, locFlagsLen);
+
+            // Clamp x0, x1, y0, y1 to [0, maxTilesX/Y - 1]
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Stloc, locX0);
+            il.Emit(OpCodes.Ldloc, locX0); il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Bge_S, x0Ok);
+            il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Stloc, locX0);
+            il.MarkLabel(x0Ok);
+
+            il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Stloc, locX1);
+            il.Emit(OpCodes.Ldloc, locX1); il.Emit(OpCodes.Ldsfld, maxXField); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Sub); il.Emit(OpCodes.Ble_S, x1Ok);
+            il.Emit(OpCodes.Ldsfld, maxXField); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Sub); il.Emit(OpCodes.Stloc, locX1);
+            il.MarkLabel(x1Ok);
+
+            il.Emit(OpCodes.Ldarg_2); il.Emit(OpCodes.Stloc, locY0);
+            il.Emit(OpCodes.Ldloc, locY0); il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Bge_S, y0Ok);
+            il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Stloc, locY0);
+            il.MarkLabel(y0Ok);
+
+            il.Emit(OpCodes.Ldarg_3); il.Emit(OpCodes.Stloc, locY1);
+            il.Emit(OpCodes.Ldloc, locY1); il.Emit(OpCodes.Ldsfld, maxYField); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Sub); il.Emit(OpCodes.Ble_S, y1Ok);
+            il.Emit(OpCodes.Ldsfld, maxYField); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Sub); il.Emit(OpCodes.Stloc, locY1);
+            il.MarkLabel(y1Ok);
+
+            il.Emit(OpCodes.Ldloc, locX0); il.Emit(OpCodes.Stloc, locX);
+            il.Emit(OpCodes.Br, loopXCond);
+
+            il.MarkLabel(loopXBody);
+            il.Emit(OpCodes.Ldloc, locY0); il.Emit(OpCodes.Stloc, locY);
+            il.Emit(OpCodes.Br_S, loopYCond);
+
+            il.MarkLabel(loopYBody);
+            il.Emit(OpCodes.Ldloc, locTiles); il.Emit(OpCodes.Ldloc, locX); il.Emit(OpCodes.Ldloc, locY);
+            il.Emit(OpCodes.Call, arrGet); il.Emit(OpCodes.Stloc, locTile);
+            il.Emit(OpCodes.Ldloc, locTile); il.Emit(OpCodes.Brfalse_S, loopYNext);
+            il.Emit(OpCodes.Ldloc, locTile); il.Emit(OpCodes.Ldfld, wallField); il.Emit(OpCodes.Stloc, locWall);
+            il.Emit(OpCodes.Ldloc, locWall); il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Ble_S, loopYNext);
+            il.Emit(OpCodes.Ldloc, locWall); il.Emit(OpCodes.Ldloc, locFlagsLen); il.Emit(OpCodes.Bge_S, loopYNext);
+            il.Emit(OpCodes.Ldarg_S, (byte)4); il.Emit(OpCodes.Ldloc, locWall); il.Emit(OpCodes.Ldelem_U1);
+            il.Emit(OpCodes.Brfalse_S, loopYNext);
+            il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Ret);
+
+            il.MarkLabel(loopYNext);
+            il.Emit(OpCodes.Ldloc, locY); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locY);
+            il.MarkLabel(loopYCond);
+            il.Emit(OpCodes.Ldloc, locY); il.Emit(OpCodes.Ldloc, locY1); il.Emit(OpCodes.Ble_S, loopYBody);
+
+            il.MarkLabel(loopXNext);
+            il.Emit(OpCodes.Ldloc, locX); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locX);
+            il.MarkLabel(loopXCond);
+            il.Emit(OpCodes.Ldloc, locX); il.Emit(OpCodes.Ldloc, locX1); il.Emit(OpCodes.Ble, loopXBody);
+
+            il.MarkLabel(retFalse);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ret);
+
+            return (HasAnimatedWallDelegate)dm.CreateDelegate(typeof(HasAnimatedWallDelegate));
+        }
+
+        /// <summary>
+        /// Scans Main.tile[x, y] across [minX..maxX] x [minY..maxY] and returns true as soon
+        /// as any active animated solid-layer tile (from Main.AnimateTiles + TileDrawing.IsTileDrawLayerSolid)
+        /// is encountered. Zero allocations; short-circuits on the first animated solid tile.
+        /// </summary>
+        internal static HasAnimatedTileDelegate BuildHasAnimatedTile(Type mainType, Type tdType = null)
+        {
+            FieldInfo tileField = mainType.GetField("tile", StaticAny);
+            FieldInfo maxXField = mainType.GetField("maxTilesX", StaticAny);
+            FieldInfo maxYField = mainType.GetField("maxTilesY", StaticAny);
+            FieldInfo mainInst = mainType.GetField("instance", StaticAny);
+            FieldInfo tilesRendererField = mainType.GetField("TilesRenderer", InstAny);
+            if (tdType == null)
+                tdType = mainType.Assembly.GetType("Terraria.GameContent.Drawing.TileDrawing", false);
+            MethodInfo isSolidMethod = tdType?.GetMethod("IsTileDrawLayerSolid", InstAny | StaticAny, null, new[] { typeof(ushort) }, null);
+            MethodInfo arrGet = tileField?.FieldType.GetMethod("Get", InstAny, null, new[] { typeof(int), typeof(int) }, null);
+            Type tileType = arrGet?.ReturnType;
+            MethodInfo activeMethod = tileType?.GetMethod("active", InstAny, null, Type.EmptyTypes, null);
+            FieldInfo typeField = tileType?.GetField("type", InstAny);
+            if (tileField == null || maxXField == null || maxYField == null || isSolidMethod == null
+                || arrGet == null || tileType == null || activeMethod == null || typeField == null)
+                return null;
+            if (!isSolidMethod.IsStatic && (mainInst == null || tilesRendererField == null))
+                return null;
+
+            var dm = new DynamicMethod(
+                "GpuHasAnimatedTile",
+                typeof(bool),
+                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool[]) },
+                mainType,
+                true);
+
+            ILGenerator il = dm.GetILGenerator();
+            LocalBuilder locTiles = il.DeclareLocal(tileField.FieldType);
+            LocalBuilder locTr = !isSolidMethod.IsStatic ? il.DeclareLocal(tilesRendererField.FieldType) : null;
+            LocalBuilder locX0 = il.DeclareLocal(typeof(int));
+            LocalBuilder locX1 = il.DeclareLocal(typeof(int));
+            LocalBuilder locY0 = il.DeclareLocal(typeof(int));
+            LocalBuilder locY1 = il.DeclareLocal(typeof(int));
+            LocalBuilder locX = il.DeclareLocal(typeof(int));
+            LocalBuilder locY = il.DeclareLocal(typeof(int));
+            LocalBuilder locTile = il.DeclareLocal(tileType);
+            LocalBuilder locType = il.DeclareLocal(typeof(int));
+            LocalBuilder locFlagsLen = il.DeclareLocal(typeof(int));
+
+            Label retFalse = il.DefineLabel();
+            Label x0Ok = il.DefineLabel(), x1Ok = il.DefineLabel(), y0Ok = il.DefineLabel(), y1Ok = il.DefineLabel();
+            Label loopXCond = il.DefineLabel(), loopXBody = il.DefineLabel();
+            Label loopYCond = il.DefineLabel(), loopYBody = il.DefineLabel(), loopYNext = il.DefineLabel();
+
+            il.Emit(OpCodes.Ldsfld, tileField); il.Emit(OpCodes.Stloc, locTiles);
+            il.Emit(OpCodes.Ldloc, locTiles); il.Emit(OpCodes.Brfalse, retFalse);
+            il.Emit(OpCodes.Ldarg_S, (byte)4); il.Emit(OpCodes.Brfalse, retFalse);
+            il.Emit(OpCodes.Ldarg_S, (byte)4); il.Emit(OpCodes.Ldlen); il.Emit(OpCodes.Conv_I4); il.Emit(OpCodes.Stloc, locFlagsLen);
+
+            if (!isSolidMethod.IsStatic)
+            {
+                il.Emit(OpCodes.Ldsfld, mainInst); il.Emit(OpCodes.Brfalse, retFalse);
+                il.Emit(OpCodes.Ldsfld, mainInst); il.Emit(OpCodes.Ldfld, tilesRendererField); il.Emit(OpCodes.Stloc, locTr);
+                il.Emit(OpCodes.Ldloc, locTr); il.Emit(OpCodes.Brfalse, retFalse);
+            }
+
+            // Clamp x0, x1, y0, y1 to [0, maxTilesX/Y - 1]
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Stloc, locX0);
+            il.Emit(OpCodes.Ldloc, locX0); il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Bge_S, x0Ok);
+            il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Stloc, locX0);
+            il.MarkLabel(x0Ok);
+
+            il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Stloc, locX1);
+            il.Emit(OpCodes.Ldloc, locX1); il.Emit(OpCodes.Ldsfld, maxXField); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Sub); il.Emit(OpCodes.Ble_S, x1Ok);
+            il.Emit(OpCodes.Ldsfld, maxXField); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Sub); il.Emit(OpCodes.Stloc, locX1);
+            il.MarkLabel(x1Ok);
+
+            il.Emit(OpCodes.Ldarg_2); il.Emit(OpCodes.Stloc, locY0);
+            il.Emit(OpCodes.Ldloc, locY0); il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Bge_S, y0Ok);
+            il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Stloc, locY0);
+            il.MarkLabel(y0Ok);
+
+            il.Emit(OpCodes.Ldarg_3); il.Emit(OpCodes.Stloc, locY1);
+            il.Emit(OpCodes.Ldloc, locY1); il.Emit(OpCodes.Ldsfld, maxYField); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Sub); il.Emit(OpCodes.Ble_S, y1Ok);
+            il.Emit(OpCodes.Ldsfld, maxYField); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Sub); il.Emit(OpCodes.Stloc, locY1);
+            il.MarkLabel(y1Ok);
+
+            il.Emit(OpCodes.Ldloc, locX0); il.Emit(OpCodes.Stloc, locX);
+            il.Emit(OpCodes.Br, loopXCond);
+
+            il.MarkLabel(loopXBody);
+            il.Emit(OpCodes.Ldloc, locY0); il.Emit(OpCodes.Stloc, locY);
+            il.Emit(OpCodes.Br, loopYCond);
+
+            il.MarkLabel(loopYBody);
+            il.Emit(OpCodes.Ldloc, locTiles); il.Emit(OpCodes.Ldloc, locX); il.Emit(OpCodes.Ldloc, locY);
+            il.Emit(OpCodes.Call, arrGet); il.Emit(OpCodes.Stloc, locTile);
+            il.Emit(OpCodes.Ldloc, locTile); il.Emit(OpCodes.Brfalse_S, loopYNext);
+            il.Emit(OpCodes.Ldloc, locTile); il.Emit(OpCodes.Callvirt, activeMethod); il.Emit(OpCodes.Brfalse_S, loopYNext);
+            il.Emit(OpCodes.Ldloc, locTile); il.Emit(OpCodes.Ldfld, typeField); il.Emit(OpCodes.Stloc, locType);
+            il.Emit(OpCodes.Ldloc, locType); il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Ble_S, loopYNext);
+            il.Emit(OpCodes.Ldloc, locType); il.Emit(OpCodes.Ldloc, locFlagsLen); il.Emit(OpCodes.Bge_S, loopYNext);
+            il.Emit(OpCodes.Ldarg_S, (byte)4); il.Emit(OpCodes.Ldloc, locType); il.Emit(OpCodes.Ldelem_U1);
+            il.Emit(OpCodes.Brfalse_S, loopYNext);
+
+            // Filter to solid-layer tiles only so non-solid animated tiles (torches/campfires in tile2Target)
+            // do not force full rebuilds of solid tileTarget.
+            if (!isSolidMethod.IsStatic)
+                il.Emit(OpCodes.Ldloc, locTr);
+            il.Emit(OpCodes.Ldloc, locType);
+            il.Emit(OpCodes.Conv_U2);
+            il.Emit(isSolidMethod.IsStatic ? OpCodes.Call : OpCodes.Callvirt, isSolidMethod);
+            il.Emit(OpCodes.Brfalse_S, loopYNext);
+
+            il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Ret);
+
+            il.MarkLabel(loopYNext);
+            il.Emit(OpCodes.Ldloc, locY); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locY);
+            il.MarkLabel(loopYCond);
+            il.Emit(OpCodes.Ldloc, locY); il.Emit(OpCodes.Ldloc, locY1); il.Emit(OpCodes.Ble, loopYBody);
+
+            il.Emit(OpCodes.Ldloc, locX); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locX);
+            il.MarkLabel(loopXCond);
+            il.Emit(OpCodes.Ldloc, locX); il.Emit(OpCodes.Ldloc, locX1); il.Emit(OpCodes.Ble, loopXBody);
+
+            il.MarkLabel(retFalse);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ret);
+
+            return (HasAnimatedTileDelegate)dm.CreateDelegate(typeof(HasAnimatedTileDelegate));
+        }
+
         internal static ReadWslBoundsDelegate BuildReadWslBounds(Type wslType)
         {
             FieldInfo targetField = wslType.GetField("_target", InstAny);
@@ -509,14 +798,17 @@ il.Emit(OpCodes.Ldloc, locSx); il.Emit(OpCodes.Stind_R4);
         }
 
         internal static DrawWallTargetWithEffectDelegate BuildDrawWallTargetWithEffect(Type mainType, Type wslType)
+            => BuildDrawLayerTargetWithEffect(mainType, wslType, "wallTarget");
+
+        internal static DrawWallTargetWithEffectDelegate BuildDrawLayerTargetWithEffect(Type mainType, Type wslType, string targetFieldName)
         {
             FieldInfo sbField = mainType.GetField("spriteBatch", StaticAny);
-            FieldInfo wallField = mainType.GetField("wallTarget", StaticAny);
+            FieldInfo layerField = mainType.GetField(targetFieldName, StaticAny);
             FieldInfo screenPosField = mainType.GetField("screenPosition", StaticAny);
             FieldInfo rastField = mainType.GetField("Rasterizer", StaticAny);
             MethodInfo getDefaultSampler = mainType.GetProperty("DefaultSamplerState", StaticAny)?.GetGetMethod(true);
             MethodInfo getTransform = mainType.GetProperty("Transform", StaticAny)?.GetGetMethod(true);
-            if (sbField == null || wallField == null || screenPosField == null || rastField == null
+            if (sbField == null || layerField == null || screenPosField == null || rastField == null
                 || getDefaultSampler == null || getTransform == null)
                 return null;
 
@@ -549,7 +841,7 @@ il.Emit(OpCodes.Ldloc, locSx); il.Emit(OpCodes.Stind_R4);
                 || getTex == null || getPos == null || vecSub == null || colorWhite == null)
                 return null;
 
-            var dm = new DynamicMethod("GpuDrawWallWithEffect", typeof(void), new[] { typeof(object) }, mainType, true);
+            var dm = new DynamicMethod("GpuDraw_" + targetFieldName + "_WithEffect", typeof(void), new[] { typeof(object) }, mainType, true);
             ILGenerator il = dm.GetILGenerator();
 
             // spriteBatch.End();
@@ -567,10 +859,10 @@ il.Emit(OpCodes.Ldloc, locSx); il.Emit(OpCodes.Stind_R4);
             il.Emit(OpCodes.Callvirt, sbBegin);
 
             il.BeginExceptionBlock();
-            // spriteBatch.Draw(wallTarget.Texture, wallTarget.Position - screenPosition, Color.White);
+            // spriteBatch.Draw(layerTarget.Texture, layerTarget.Position - screenPosition, Color.White);
             il.Emit(OpCodes.Ldsfld, sbField);
-            il.Emit(OpCodes.Ldsfld, wallField); il.Emit(OpCodes.Callvirt, getTex);
-            il.Emit(OpCodes.Ldsfld, wallField); il.Emit(OpCodes.Callvirt, getPos);
+            il.Emit(OpCodes.Ldsfld, layerField); il.Emit(OpCodes.Callvirt, getTex);
+            il.Emit(OpCodes.Ldsfld, layerField); il.Emit(OpCodes.Callvirt, getPos);
             il.Emit(OpCodes.Ldsfld, screenPosField); il.Emit(OpCodes.Call, vecSub);
             il.Emit(OpCodes.Call, colorWhite);
             il.Emit(OpCodes.Callvirt, sbDraw);
@@ -579,7 +871,7 @@ il.Emit(OpCodes.Ldloc, locSx); il.Emit(OpCodes.Stind_R4);
             il.Emit(OpCodes.Ldsfld, sbField); il.Emit(OpCodes.Callvirt, sbEnd);
             il.EndExceptionBlock();
 
-            // Restore spriteBatch for OverlayManager.Scene.Draw
+            // Restore spriteBatch for subsequent draws in the same batch
             il.Emit(OpCodes.Ldsfld, sbField);
             il.Emit(OpCodes.Ldc_I4_0);
             il.Emit(OpCodes.Ldsfld, alphaBlend);

@@ -44,7 +44,8 @@ namespace TerrariaFpsStub
         public bool Rebuilding { get; private set; }
         public bool Validating { get; private set; }
         public bool Disabled { get; private set; }
-        public bool Stale => Volatile.Read(ref _generation) != _accepted;
+        internal int Generation => Volatile.Read(ref _generation);
+        public bool Stale => Generation != _accepted;
         public bool Resetting => _resetting;
         public void Invalidate() => Interlocked.Increment(ref _generation);
 

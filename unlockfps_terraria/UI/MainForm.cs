@@ -60,7 +60,7 @@ internal sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(368, 256);
+        ClientSize = new Size(368, 260);
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -140,7 +140,8 @@ internal sealed class MainForm : Form
         _tbFps = new TrackBar
         {
             Location = new Point(12, y),
-            Size = new Size(344, 42),
+            AutoSize = false,
+            Size = new Size(344, 40),
             Minimum = 30,
             Maximum = 1000,
             TickFrequency = 60,
@@ -151,7 +152,7 @@ internal sealed class MainForm : Form
         _tbFps.Scroll += OnTrackBarScrolled;
         Controls.Add(_tbFps);
 
-        y += 42;
+        y += 44;
 
         // Quick preset buttons row (60 / 120 / 144 / 165 / 240)
         int[] quickPresets = [60, 120, 144, 165, 240];
@@ -258,6 +259,8 @@ internal sealed class MainForm : Form
         trayMenu.Items.Add("Open Profiler CSV", null, (_, _) => OpenProfilerCsv());
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Exit", null, (_, _) => ExitApplication());
+        DarkTheme.ApplyMenu(trayMenu);
+        DarkTheme.Apply(this);
 
         _notifyIcon = new NotifyIcon
         {

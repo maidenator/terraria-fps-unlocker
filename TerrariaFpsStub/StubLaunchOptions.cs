@@ -45,6 +45,7 @@ namespace TerrariaFpsStub
         public int ResolutionWidth, ResolutionHeight;
         public int TargetFps = 144;
         public bool PowerSaveEnabled = true;
+        public int UiFps;
         public int PowerSaveFps = 30;
         public bool EnableInterpolation = true;
         public bool InterpolateEntities = true;
@@ -57,6 +58,10 @@ namespace TerrariaFpsStub
         public bool EnableRtStagger = true;
         public int RtSliceCount = 0;
         public bool EnableGpuLighting = false;
+        public bool EnableWaterOpt = true;
+        public bool EnableParticleCache = true;
+        public bool EnableEntityOpt = true;
+        public bool EnableTextCache = true;
         public bool VanillaBaseline = false;
         public BenchLaunchOptions Bench;
         public string[] GameArgs = Array.Empty<string>();
@@ -118,6 +123,11 @@ namespace TerrariaFpsStub
                             opts.TargetFps = fps;
                         i++;
                         break;
+                    case "--ui-fps":
+                        if (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int uiFps))
+                            opts.UiFps = Math.Max(0, Math.Min(1000, uiFps));
+                        i++;
+                        break;
                     case "--powersave":
                         opts.PowerSaveEnabled = v == "1";
                         i++;
@@ -170,6 +180,22 @@ namespace TerrariaFpsStub
                         break;
                     case "--gpu-light":
                         opts.EnableGpuLighting = v == "1";
+                        i++;
+                        break;
+                    case "--water-opt":
+                        opts.EnableWaterOpt = v == "1";
+                        i++;
+                        break;
+                    case "--particle-cache":
+                        opts.EnableParticleCache = v == "1";
+                        i++;
+                        break;
+                    case "--entity-opt":
+                        opts.EnableEntityOpt = v == "1";
+                        i++;
+                        break;
+                    case "--text-cache":
+                        opts.EnableTextCache = v == "1";
                         i++;
                         break;
                     case "--vanilla-baseline":
@@ -229,6 +255,10 @@ namespace TerrariaFpsStub
                 opts.EnableRtStagger = false;
                 opts.RtSliceCount = 0;
                 opts.EnableGpuLighting = false;
+                opts.EnableWaterOpt = false;
+                opts.EnableParticleCache = false;
+                opts.EnableEntityOpt = false;
+                opts.EnableTextCache = false;
             }
 
             if (opts.Bench != null && !opts.Bench.Enabled)

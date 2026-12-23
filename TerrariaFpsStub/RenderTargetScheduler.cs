@@ -23,6 +23,9 @@ namespace TerrariaFpsStub
         private int _count;
         private RenderTargetJob _pendingMask;
         private int _bgCycleToggle;
+        private int _waterCycleToggle;
+        private int _backWaterCycleToggle;
+        private int _tile2CycleToggle;
 
         public RenderTargetJob PendingMask => _pendingMask;
         public int PendingCount => _count;
@@ -33,17 +36,26 @@ namespace TerrariaFpsStub
             _count = 0;
             _pendingMask = RenderTargetJob.None;
             _bgCycleToggle = 0;
+            _waterCycleToggle = 0;
+            _backWaterCycleToggle = 0;
+            _tile2CycleToggle = 0;
         }
 
-        public void EnqueueFromRenderCount(int renderCount)
+        public void EnqueueFromRenderCount(int renderCount, int waterThrottleDivisor = 1, int tile2ThrottleDivisor = 1)
         {
             if (renderCount == 1)
             {
-                Enqueue(RenderTargetJob.Water);
+                if (waterThrottleDivisor <= 1 || (_waterCycleToggle++ % waterThrottleDivisor) == 0)
+                {
+                    Enqueue(RenderTargetJob.Water);
+                }
             }
             else if (renderCount == 2)
             {
-                Enqueue(RenderTargetJob.BackWater);
+                if (waterThrottleDivisor <= 1 || (_backWaterCycleToggle++ % waterThrottleDivisor) == 0)
+                {
+                    Enqueue(RenderTargetJob.BackWater);
+                }
                 // Throttle scheduled Background rebuilds to every other cycle (~7.5 Hz).
                 // Offscreen safety checks still force an immediate rebuild if scrolling past offScreenRange.
                 if ((_bgCycleToggle++ & 1) == 0)
@@ -55,8 +67,22 @@ namespace TerrariaFpsStub
             {
                 Enqueue(RenderTargetJob.Tile);
                 Enqueue(RenderTargetJob.Wall);
-                Enqueue(RenderTargetJob.Tile2);
+                if (tile2ThrottleDivisor <= 1 || (_tile2CycleToggle++ % tile2ThrottleDivisor) == 0)
+                {
+                    Enqueue(RenderTargetJob.Tile2);
+                }
             }
+        }
+
+        public void NotifyOffscreenWaterCompleted(bool isBackWater)
+        {
+            if (isBackWater) _backWaterCycleToggle = 1;
+            else _waterCycleToggle = 1;
+        }
+
+        public void NotifyOffscreenTile2Completed()
+        {
+            _tile2CycleToggle = 1;
         }
 
         public void Enqueue(RenderTargetJob job)

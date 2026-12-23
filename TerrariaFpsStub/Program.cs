@@ -282,6 +282,7 @@ namespace TerrariaFpsStub
                 TargetFps = targetFps,
                 PowerSaveEnabled = powerSaveEnabled,
                 PowerSaveFps = powerSaveFps,
+                UiFps = parsedRaw?.UiFps ?? 0,
                 EnableInterpolation = enableInterpolation,
                 InterpolateEntities = interpolateEntities,
                 InterpolateGore = interpolateGore,
@@ -293,6 +294,10 @@ namespace TerrariaFpsStub
                 EnableRtStagger = !vanillaBaseline && (parsedRaw == null || parsedRaw.EnableRtStagger),
                 RtSliceCount = !vanillaBaseline && parsedRaw != null ? parsedRaw.RtSliceCount : 0,
                 EnableGpuLighting = !vanillaBaseline && parsedRaw != null && parsedRaw.EnableGpuLighting,
+                EnableWaterOpt = !vanillaBaseline && (parsedRaw == null || parsedRaw.EnableWaterOpt),
+                EnableParticleCache = !vanillaBaseline && (parsedRaw == null || parsedRaw.EnableParticleCache),
+                EnableEntityOpt = !vanillaBaseline && (parsedRaw == null || parsedRaw.EnableEntityOpt),
+                EnableTextCache = !vanillaBaseline && (parsedRaw == null || parsedRaw.EnableTextCache),
                 VanillaBaseline = vanillaBaseline,
                 Bench = parsedRaw != null ? parsedRaw.Bench : null
             };

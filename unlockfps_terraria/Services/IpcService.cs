@@ -152,6 +152,7 @@ public sealed class IpcService : IDisposable
             Fps = cfg.EffectiveConfiguredFps,
             PowerSave = cfg.UsePowerSave,
             PowerSaveFps = cfg.PowerSaveFps,
+            UiFps = cfg.UiFps,
             Interpolation = cfg.EnableInterpolation,
             InterpolateEntities = cfg.InterpolateEntities,
             InterpolateGore = cfg.InterpolateGore,
@@ -161,7 +162,11 @@ public sealed class IpcService : IDisposable
             EnableNineSliceBatch = cfg.EnableNineSliceBatch,
             EnableRtStagger = cfg.EnableRtStagger,
             RtSliceCount = cfg.RtSliceCount,
-            EnableGpuLighting = cfg.EnableGpuLighting
+            EnableGpuLighting = cfg.EnableGpuLighting,
+            EnableWaterOpt = cfg.EnableWaterOpt,
+            EnableParticleCache = cfg.EnableParticleCache,
+            EnableEntityOpt = cfg.EnableEntityOpt,
+            EnableTextCache = cfg.EnableTextCache
         });
     }
 

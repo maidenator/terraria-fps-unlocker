@@ -48,6 +48,8 @@ namespace TerrariaFpsStub
         private static int _lastPrepAnimFrame;
 
         private static bool _inLiquidBehindTiles;
+        private static bool _scrollStripActive;
+        private static int _stripX0, _stripX1, _stripY0, _stripY1;
 
         public static long PrepareCalls;
         public static long PrepareDedupHits;
@@ -55,11 +57,34 @@ namespace TerrariaFpsStub
         public static long TotalTightTiles;
         public static long BehindClamps;
 
+        public static bool HasActiveLiquidFlow => _getNumLiquid != null && _getNumLiquid() > 0;
+        public static int WaveQuality => _getWaveQuality != null ? _getWaveQuality() : -1;
+        public static int CurrentAnimationFrame => (_getLrInstance != null && _getAnimFrame != null) ? ReadAnimFrameSafe() : -1;
+
+        public static void SetScrollStrip(int x0, int x1, int y0, int y1)
+        {
+            _stripX0 = x0;
+            _stripX1 = x1;
+            _stripY0 = y0;
+            _stripY1 = y1;
+            _scrollStripActive = true;
+        }
+
+        public static void ClearScrollStrip() => _scrollStripActive = false;
+
+        public static bool HasLiquidInRect(int x0, int y0, int w, int h)
+        {
+            if (w <= 0 || h <= 0) return false;
+            if (_scanBounds == null) return true;
+            return _scanBounds(x0, y0, w, h, out _, out _, out _, out _);
+        }
+
         public static void Reset()
         {
             _hasTightRect = false;
             _hasPreparedCache = false;
             _inLiquidBehindTiles = false;
+            _scrollStripActive = false;
         }
 
         public static void Install(Harmony harmony, Assembly terrariaAsm)
@@ -133,7 +158,8 @@ namespace TerrariaFpsStub
                     hasFullWater,
                     prefix: new HarmonyMethod(typeof(WaterOptimizationHooks), nameof(HasFullWaterPrefix)));
 
-                MethodInfo drawBehind = tdType?.GetMethod("DrawLiquidBehindTiles", InstAny, null, Type.EmptyTypes, null);
+                MethodInfo drawBehind = tdType?.GetMethod("DrawLiquidBehindTiles", InstAny, null, new[] { typeof(int) }, null)
+                    ?? tdType?.GetMethod("DrawLiquidBehindTiles", InstAny, null, Type.EmptyTypes, null);
                 if (drawBehind != null)
                 {
                     harmony.Patch(
@@ -192,7 +218,48 @@ namespace TerrariaFpsStub
             // Only shrink _drawArea dimensions when WaveQuality == 0 so SetWaveMaskData
             // never recreates its GPU Texture2D due to changing width/height.
             bool canShrink = _getWaveQuality != null && _getWaveQuality() == 0;
-            if (canShrink && fullW > 0 && fullH > 0 && _scanBounds != null)
+            if (_scrollStripActive && canShrink && fullW > 0 && fullH > 0)
+            {
+                int ix0 = Math.Max(fullX, _stripX0);
+                int iy0 = Math.Max(fullY, _stripY0);
+                int ix1 = Math.Min(fullX + fullW, _stripX1);
+                int iy1 = Math.Min(fullY + fullH, _stripY1);
+                int sw = ix1 > ix0 ? ix1 - ix0 : 0;
+                int sh = iy1 > iy0 ? iy1 - iy0 : 0;
+
+                if (sw > 0 && sh > 0 && _scanBounds != null)
+                {
+                    bool found = _scanBounds(ix0, iy0, sw, sh, out int minX, out int maxX, out int minY, out int maxY);
+                    if (found && LiquidBoundsMath.ComputeTightRect(
+                        ix0, iy0, sw, sh, true, minX, maxX, minY, maxY, LiquidPadTiles,
+                        out int tx, out int ty, out int tw, out int th))
+                    {
+                        x = tx;
+                        y = ty;
+                        w = tw;
+                        h = th;
+                    }
+                    else
+                    {
+                        x = ix0;
+                        y = iy0;
+                        w = 0;
+                        h = 0;
+                    }
+                }
+                else
+                {
+                    x = ix0;
+                    y = iy0;
+                    w = 0;
+                    h = 0;
+                }
+
+                _fullX = fullX; _fullY = fullY; _fullW = fullW; _fullH = fullH;
+                _tightX = x; _tightY = y; _tightW = w; _tightH = h;
+                _hasTightRect = true;
+            }
+            else if (canShrink && fullW > 0 && fullH > 0 && _scanBounds != null)
             {
                 bool found = _scanBounds(fullX, fullY, fullW, fullH, out int minX, out int maxX, out int minY, out int maxY);
                 if (found && LiquidBoundsMath.ComputeTightRect(
@@ -274,7 +341,40 @@ namespace TerrariaFpsStub
         /// </summary>
         public static bool ApplyLiquidBehindBounds(ref int firstTileX, ref int lastTileX, ref int firstTileY, ref int lastTileY)
         {
-            if (!_inLiquidBehindTiles || !_hasTightRect) return false;
+            if (!_inLiquidBehindTiles) return false;
+
+            if (_scrollStripActive)
+            {
+                int sx0 = _stripX0;
+                int sx1 = _stripX1;
+                int sy0 = _stripY0;
+                int sy1 = _stripY1;
+
+                if (_hasTightRect && _tightW > 0 && _tightH > 0)
+                {
+                    int bx0 = _tightX - 1;
+                    int bx1 = _tightX + _tightW + 1;
+                    int by0 = _tightY - 1;
+                    int by1 = _tightY + _tightH + 1;
+                    if (bx0 > sx0) sx0 = bx0;
+                    if (bx1 < sx1) sx1 = bx1;
+                    if (by0 > sy0) sy0 = by0;
+                    if (by1 < sy1) sy1 = by1;
+                }
+
+                if (sx0 > firstTileX) firstTileX = sx0;
+                if (sx1 < lastTileX) lastTileX = sx1;
+                if (sy0 > firstTileY) firstTileY = sy0;
+                if (sy1 < lastTileY) lastTileY = sy1;
+
+                if (firstTileX > lastTileX) lastTileX = firstTileX;
+                if (firstTileY > lastTileY) lastTileY = firstTileY;
+
+                BehindClamps++;
+                return true;
+            }
+
+            if (!_hasTightRect) return false;
 
             int tx0 = _tightX;
             int tx1 = _tightX + _tightW;

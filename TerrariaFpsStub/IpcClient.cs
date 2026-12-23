@@ -155,6 +155,7 @@ namespace TerrariaFpsStub
                 {
                     case "fps": _settings.TargetFps = Number(nameof(_settings.TargetFps), _settings.TargetFps, 30, 1000); break;
                     case "powersave": _settings.PowerSaveEnabled = Toggle(nameof(_settings.PowerSaveEnabled), _settings.PowerSaveEnabled); break;
+                    case "ui_fps": _settings.UiFps = Number(nameof(_settings.UiFps), _settings.UiFps, 0, 1000); break;
                     case "powersavefps": _settings.PowerSaveFps = Number(nameof(_settings.PowerSaveFps), _settings.PowerSaveFps, 10, 120); break;
                     case "interp": _settings.EnableInterpolation = Toggle(nameof(_settings.EnableInterpolation), _settings.EnableInterpolation); break;
                     case "interp_ent": _settings.InterpolateEntities = Toggle(nameof(_settings.InterpolateEntities), _settings.InterpolateEntities); break;
@@ -166,6 +167,10 @@ namespace TerrariaFpsStub
                     case "rt_stagger": _settings.EnableRtStagger = Toggle(nameof(_settings.EnableRtStagger), _settings.EnableRtStagger); break;
                     case "rt_slice": _settings.RtSliceCount = Number(nameof(_settings.RtSliceCount), _settings.RtSliceCount, 0, 16); break;
                     case "gpu_light": _settings.EnableGpuLighting = Toggle(nameof(_settings.EnableGpuLighting), _settings.EnableGpuLighting); break;
+                    case "water_opt": _settings.EnableWaterOpt = Toggle(nameof(_settings.EnableWaterOpt), _settings.EnableWaterOpt); break;
+                    case "particle_cache": _settings.EnableParticleCache = Toggle(nameof(_settings.EnableParticleCache), _settings.EnableParticleCache); break;
+                    case "entity_opt": _settings.EnableEntityOpt = Toggle(nameof(_settings.EnableEntityOpt), _settings.EnableEntityOpt); break;
+                    case "text_cache": _settings.EnableTextCache = Toggle(nameof(_settings.EnableTextCache), _settings.EnableTextCache); break;
                 }
             });
             return changes?.ToString();

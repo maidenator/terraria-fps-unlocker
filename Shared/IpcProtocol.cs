@@ -14,6 +14,7 @@ namespace TerrariaFpsShared
         public int Fps;
         public bool PowerSave;
         public int PowerSaveFps;
+        public int UiFps;
         public bool Interpolation;
         public bool InterpolateEntities;
         public bool InterpolateGore;
@@ -24,6 +25,10 @@ namespace TerrariaFpsShared
         public bool EnableRtStagger = true;
         public int RtSliceCount;
         public bool EnableGpuLighting;
+        public bool EnableWaterOpt = true;
+        public bool EnableParticleCache = true;
+        public bool EnableEntityOpt = true;
+        public bool EnableTextCache = true;
     }
 
     public sealed class IpcTelemetryMessage
@@ -46,7 +51,7 @@ namespace TerrariaFpsShared
             if (msg == null) throw new ArgumentNullException(nameof(msg));
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "CONFIG|v={0}|fps={1}|powersave={2}|powersavefps={3}|interp={4}|interp_ent={5}|interp_gore={6}|frameskip_off={7}|profiler={8}|tile_scratch={9}|nine_slice_batch={10}|rt_stagger={11}|rt_slice={12}|gpu_light={13}",
+                "CONFIG|v={0}|fps={1}|powersave={2}|powersavefps={3}|interp={4}|interp_ent={5}|interp_gore={6}|frameskip_off={7}|profiler={8}|tile_scratch={9}|nine_slice_batch={10}|rt_stagger={11}|rt_slice={12}|gpu_light={13}|ui_fps={14}|water_opt={15}|particle_cache={16}|entity_opt={17}|text_cache={18}",
                 Version,
                 msg.Fps,
                 msg.PowerSave ? 1 : 0,
@@ -60,7 +65,12 @@ namespace TerrariaFpsShared
                 msg.EnableNineSliceBatch ? 1 : 0,
                 msg.EnableRtStagger ? 1 : 0,
                 msg.RtSliceCount,
-                msg.EnableGpuLighting ? 1 : 0);
+                msg.EnableGpuLighting ? 1 : 0,
+                msg.UiFps,
+                msg.EnableWaterOpt ? 1 : 0,
+                msg.EnableParticleCache ? 1 : 0,
+                msg.EnableEntityOpt ? 1 : 0,
+                msg.EnableTextCache ? 1 : 0);
         }
 
         public static string BuildTelemetry(IpcTelemetryMessage msg)

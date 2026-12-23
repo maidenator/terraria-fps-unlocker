@@ -43,5 +43,6 @@ public sealed class AboutForm : Form
         };
         AcceptButton = btnOk;
         Controls.Add(btnOk);
+        DarkTheme.Apply(this);
     }
 }

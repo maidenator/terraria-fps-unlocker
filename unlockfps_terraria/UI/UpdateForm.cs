@@ -36,6 +36,7 @@ internal sealed class UpdateForm : Form
             install.Text = "Return to Stable";
         }
         Controls.AddRange([versions, notes, status, bar, release, cancel, install]);
+        DarkTheme.Apply(this);
         CancelButton = cancel;
         ActiveControl = cancel;
         cancel.Click += (_, _) => Close();

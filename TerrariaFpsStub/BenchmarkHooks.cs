@@ -463,6 +463,10 @@ namespace TerrariaFpsStub
             _stats.Start(now);
             TerrariaHooks.ResetProfilerForBenchmark();
             GpuLightingHooks.ResetStats();
+            DustBatchCacheHooks.ResetStats();
+            PostDrawTilesCacheHooks.ResetStats();
+            ActiveNpcCompactionHooks.ResetStats();
+            TextLayoutCacheHooks.ResetStats();
             _phase = BenchPhase.Capturing;
             _phaseStartTimestamp = now;
 
@@ -519,7 +523,7 @@ namespace TerrariaFpsStub
                 if (RenderTargetPacerHooks.Installed)
                 {
                     StubLogger.Info($"Bench.RtSlice: tileCommits={RenderTargetPacerHooks.SlicedTileCommits} wallCommits={RenderTargetPacerHooks.SlicedWallCommits} tile2Commits={RenderTargetPacerHooks.SlicedTile2Commits} aborts={RenderTargetPacerHooks.SlicedAborts}");
-                    StubLogger.Info($"Bench.RtWater: waterDrawn={RenderTargetPacerHooks.WaterDrawn} waterSkipped={RenderTargetPacerHooks.WaterSkipped} backDrawn={RenderTargetPacerHooks.BackWaterDrawn} backSkipped={RenderTargetPacerHooks.BackWaterSkipped}");
+                    StubLogger.Info($"Bench.RtWater: waterDrawn={RenderTargetPacerHooks.WaterDrawn} waterSkipped={RenderTargetPacerHooks.WaterSkipped} waterScroll={RenderTargetPacerHooks.WaterScrollUpdates} backDrawn={RenderTargetPacerHooks.BackWaterDrawn} backSkipped={RenderTargetPacerHooks.BackWaterSkipped} backScroll={RenderTargetPacerHooks.BackWaterScrollUpdates}");
                 }
                 if (WaterOptimizationHooks.Installed)
                 {
@@ -531,9 +535,35 @@ namespace TerrariaFpsStub
                         "Bench.WaterOpt: prepCalls={0} dedupHits={1} avgAreaPct={2:F1}% behindClamps={3}",
                         WaterOptimizationHooks.PrepareCalls, WaterOptimizationHooks.PrepareDedupHits, areaPct, WaterOptimizationHooks.BehindClamps));
                 }
+                if (DustBatchCacheHooks.Installed)
+                {
+                    StubLogger.Info($"Bench.DustCache: captures={DustBatchCacheHooks.DustCaptures} replays={DustBatchCacheHooks.DustReplays} bypassed={DustBatchCacheHooks.DustBypassed}");
+                }
+                if (PostDrawTilesCacheHooks.Installed)
+                {
+                    StubLogger.Info($"Bench.PostDrawCache: captures={PostDrawTilesCacheHooks.Captures} replays={PostDrawTilesCacheHooks.Replays} bypassed={PostDrawTilesCacheHooks.Bypassed}");
+                }
+                if (ActiveNpcCompactionHooks.Installed)
+                {
+                    double avgNpcs = ActiveNpcCompactionHooks.DamagePveCalls > 0
+                        ? (double)ActiveNpcCompactionHooks.NpcSlotsVisited / ActiveNpcCompactionHooks.DamagePveCalls
+                        : 0.0;
+                    StubLogger.Info(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Bench.ActiveNpc: damagePveCalls={0} broadphaseCalls={1} avgCandidates={2:F2}/200 rebuilds={3}",
+                        ActiveNpcCompactionHooks.DamagePveCalls, ActiveNpcCompactionHooks.BroadphaseCalls, avgNpcs, ActiveNpcCompactionHooks.Rebuilds));
+                }
+                if (ActivePlayerCompactionHooks.Installed)
+                {
+                    StubLogger.Info($"Bench.ActivePlayer: patchedLoops={ActivePlayerCompactionHooks.PatchedLoops} loopLimit={ActivePlayerCompactionHooks.PlayerLoopLimit}/255");
+                }
+                if (TextLayoutCacheHooks.Installed)
+                {
+                    StubLogger.Info(TextLayoutCacheHooks.FormatDiagnostics());
+                }
                 if (GpuLightingHooks.Installed)
                 {
-                    StubLogger.Info($"Bench.GpuLight: {GpuLightingHooks.GetDiagnosticState()} lightUploads={GpuLightingHooks.LightUploads} tileComposites={GpuLightingHooks.GpuTileComposites} wallComposites={GpuLightingHooks.GpuWallComposites} scrollTiles={GpuLightingHooks.ScrollTileUpdates} scrollWalls={GpuLightingHooks.ScrollWallUpdates} skipTiles={GpuLightingHooks.SkippedTileRebuilds} skipWalls={GpuLightingHooks.SkippedWallRebuilds} fullTiles={GpuLightingHooks.FullAlbedoTileRebuilds}(dirty={GpuLightingHooks.FullTileDirty},per={GpuLightingHooks.FullTilePeriodic},plan={GpuLightingHooks.FullTilePlan}) fullWalls={GpuLightingHooks.FullAlbedoWallRebuilds}");
+                    StubLogger.Info($"Bench.GpuLight: {GpuLightingHooks.GetDiagnosticState()} lightUploads={GpuLightingHooks.LightUploads} tileComposites={GpuLightingHooks.GpuTileComposites} wallComposites={GpuLightingHooks.GpuWallComposites} tile2Composites={GpuLightingHooks.GpuTile2Composites} waterComposites={GpuLightingHooks.GpuWaterComposites} backWaterComposites={GpuLightingHooks.GpuBackWaterComposites} scrollTiles={GpuLightingHooks.ScrollTileUpdates} scrollWalls={GpuLightingHooks.ScrollWallUpdates} skipTiles={GpuLightingHooks.SkippedTileRebuilds} skipWalls={GpuLightingHooks.SkippedWallRebuilds} skipTile2={GpuLightingHooks.SkippedTile2Rebuilds} fullTiles={GpuLightingHooks.FullAlbedoTileRebuilds}(dirty={GpuLightingHooks.FullTileDirty},per={GpuLightingHooks.FullTilePeriodic},plan={GpuLightingHooks.FullTilePlan}) fullWalls={GpuLightingHooks.FullAlbedoWallRebuilds}");
                 }
 
                 if (_captureHasPos)

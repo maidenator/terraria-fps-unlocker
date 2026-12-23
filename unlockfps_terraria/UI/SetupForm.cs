@@ -109,5 +109,6 @@ public sealed class SetupForm : Form
         AcceptButton = btnConfirm;
         CancelButton = btnSkip;
         Controls.AddRange([btnConfirm, btnSkip]);
+        DarkTheme.Apply(this);
     }
 }

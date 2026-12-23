@@ -68,6 +68,8 @@ namespace TerrariaFpsStub
         private static readonly SlicedLayerState _tileSliceState = new SlicedLayerState();
         private static readonly SlicedLayerState _wallSliceState = new SlicedLayerState();
         private static readonly SlicedLayerState _tile2SliceState = new SlicedLayerState();
+        private static readonly SlicedLayerState _waterSliceState = new SlicedLayerState();
+        private static readonly SlicedLayerState _backWaterSliceState = new SlicedLayerState();
         private static Func<object> _getTilesRenderer;
         private static NonSolidSpecialCacheBuffer _tile2SpecialCache;
 
@@ -126,6 +128,20 @@ namespace TerrariaFpsStub
         internal static object GetWslTargetForGpuLight(object wsl) => _getWslTarget != null ? _getWslTarget(wsl) : null;
 
         private static RenderTargetSliceDelegates.HasVisibleLiquidDelegate _hasVisibleLiquid;
+        private static GpuLightingDelegates.ReadWslBoundsDelegate _waterReadWslBounds;
+        private static GpuLightingDelegates.ReadCameraTargetOriginDelegate _waterReadCamOrigin;
+        private static GpuLightingDelegates.ExecuteScrollBlitDelegate _waterExecuteScrollBlit;
+        private static ScrollCopyPlan _pendingWaterPlan;
+        private static Action _pendingWaterRenderAction;
+        private static readonly Action _runWaterStrip1Delegate = RunPendingWaterStrip1;
+        private static readonly Action _runWaterStrip2Delegate = RunPendingWaterStrip2;
+        private const int WaterScrollMarginTiles = 2;
+        private const int WaterPeriodicRefreshCycles = 8;
+        private static int _lastWaterAnimFrame = -1;
+        private static int _lastBackWaterAnimFrame = -1;
+        private static int _waterScrollCycles;
+        private static int _backWaterScrollCycles;
+
         private static readonly Action NoOpRenderAction = () => { };
         private static bool _waterCleanEmpty;
         private static bool _backWaterCleanEmpty;
@@ -135,6 +151,8 @@ namespace TerrariaFpsStub
         public static long WaterSkipped;
         public static long BackWaterDrawn;
         public static long BackWaterSkipped;
+        public static long WaterScrollUpdates;
+        public static long BackWaterScrollUpdates;
 
         private static long _slicedTileCommits;
         private static long _slicedWallCommits;
@@ -151,10 +169,16 @@ namespace TerrariaFpsStub
             _tileSliceState.ResetJob();
             _wallSliceState.ResetJob();
             _tile2SliceState.ResetJob();
+            _waterSliceState.ResetJob();
+            _backWaterSliceState.ResetJob();
             _activeSliceKind = ActiveSliceKind.None;
             _executingScheduledTile = false;
             _waterCleanEmpty = false;
             _backWaterCleanEmpty = false;
+            _lastWaterAnimFrame = -1;
+            _lastBackWaterAnimFrame = -1;
+            _waterScrollCycles = 0;
+            _backWaterScrollCycles = 0;
         }
 
         public static void Install(Harmony harmony, Assembly terrariaAsm, RuntimeSettings settings)
@@ -285,6 +309,9 @@ namespace TerrariaFpsStub
                 harmony.Patch(getDrawArea, postfix: new HarmonyMethod(typeof(RenderTargetPacerHooks), nameof(GetScreenDrawAreaPostfix)));
                 harmony.Patch(clearCached, prefix: new HarmonyMethod(typeof(RenderTargetPacerHooks), nameof(ClearCachedTileDrawsPrefix)));
                 TryBindNonSolidSpecialCache(mainType, tdType);
+                _waterReadWslBounds = GpuLightingDelegates.BuildReadWslBounds(wslType);
+                _waterReadCamOrigin = GpuLightingDelegates.BuildReadCameraTargetOrigin(mainType, rtType);
+                _waterExecuteScrollBlit = GpuLightingDelegates.BuildExecuteScrollBlit(mainType, rtType);
                 _slicingSupported = true;
             }
             catch (Exception ex)
@@ -357,27 +384,44 @@ namespace TerrariaFpsStub
                     DropBuffers(_tileSliceState, _getTileTarget());
                     DropBuffers(_tile2SliceState, _getTile2Target());
                     DropBuffers(_wallSliceState, _getWallTarget());
+                    DropBuffers(_waterSliceState, _getWaterTarget());
+                    DropBuffers(_backWaterSliceState, _getBackWaterTarget());
                     GraphicsDeviceHooks.ClearWorldTextures();
                     GpuLightingHooks.InvalidateGraphics();
                     WaterOptimizationHooks.Reset();
+                    DustBatchCacheHooks.Reset();
+                    PostDrawTilesCacheHooks.Reset();
                     ScreenPassOptimizationHooks.Reset();
-                    StubLogger.Info("Graphics: invalidated world caches; rebuilding CPU-lit targets.");
+                    StubLogger.Info("Graphics: invalidated world caches; rebuilding targets.");
                 }
                 if (GraphicsDeviceHooks.BatchOpen)
                     throw new InvalidOperationException("SpriteBatch already open on entry to RenderToTargets.");
                 if (recovery.Rebuilding)
                 {
-                    // Vanilla renderNow uses mutually exclusive renderCount branches, not a full redraw.
-                    Rebuild(_getWaterTarget(), _renderWaterAction);
-                    Rebuild(_getBackWaterTarget(), _renderBackWaterAction);
+                    // Rebuild directly as GPU-lit albedo when GPU lighting is active so recovery
+                    // completes in one clean pass without a CPU-lit -> GPU-lit flicker transition.
+                    bool gpuPrime = GpuLightingHooks.Installed && GpuLightingHooks.TryPrimeForRecovery();
+                    bool gpuWater = gpuPrime && GpuLightingHooks.IsWaterGpuLightingReady;
+                    bool gpuTile2 = gpuPrime && GpuLightingHooks.IsTile2GpuLightingReady;
+
+                    RebuildWithOptionalAlbedo(_getWaterTarget(), _renderWaterAction, gpuWater);
+                    GpuLightingHooks.NotifyWaterTargetUpdated(false, gpuWater);
+                    RebuildWithOptionalAlbedo(_getBackWaterTarget(), _renderBackWaterAction, gpuWater);
+                    GpuLightingHooks.NotifyWaterTargetUpdated(true, gpuWater);
                     Rebuild(_getBackgroundTarget(), _renderBackgroundAction);
-                    Rebuild(_getWallTarget(), _renderWallsAndBlacksAction);
-                    Rebuild(_getTileTarget(), _renderTilesAction);
-                    Rebuild(_getTile2Target(), _renderTiles2Action);
+                    RebuildWithOptionalAlbedo(_getWallTarget(), gpuPrime ? (_renderWallsAction ?? _renderWallsAndBlacksAction) : _renderWallsAndBlacksAction, gpuPrime);
+                    GpuLightingHooks.NotifyWallTargetUpdated(gpuPrime);
+                    RebuildWithOptionalAlbedo(_getTileTarget(), _renderTilesAction, gpuPrime);
+                    GpuLightingHooks.NotifyTileTargetUpdated(gpuPrime);
+                    RebuildWithOptionalAlbedo(_getTile2Target(), _renderTiles2Action, gpuTile2);
+                    GpuLightingHooks.NotifyTile2TargetUpdated(gpuTile2);
+
                     recovery.Rebuilt();
                     return false;
                 }
-                if (recovery.Validating) return true;
+                // Keep our freshly rebuilt targets intact during the 2 validation frames rather
+                // than letting vanilla RenderToTargets overwrite them back to CPU-lit.
+                if (recovery.Validating) return false;
 
                 bool render = _getRender();
                 bool renderNow = _getRenderNow();
@@ -394,19 +438,36 @@ namespace TerrariaFpsStub
                         _tileSliceState.ResetJob();
                         _wallSliceState.ResetJob();
                         _tile2SliceState.ResetJob();
+                        _waterSliceState.ResetJob();
+                        _backWaterSliceState.ResetJob();
                         _waterCleanEmpty = false;
                         _backWaterCleanEmpty = false;
+                        _lastWaterAnimFrame = -1;
+                        _lastBackWaterAnimFrame = -1;
+                        _waterScrollCycles = 0;
+                        _backWaterScrollCycles = 0;
                         GpuLightingHooks.NotifyTargetsResetToCpuLit();
                         return true;
                     }
 
-                    _scheduler.EnqueueFromRenderCount(renderCount);
+                    bool gpuWaterNow = GpuLightingHooks.Installed && GpuLightingHooks.IsActiveNow && GpuLightingHooks.IsWaterGpuLightingReady;
+                    bool gpuTile2Now = GpuLightingHooks.Installed && GpuLightingHooks.IsActiveNow && GpuLightingHooks.IsTile2GpuLightingReady;
+                    int waterDivisor = gpuWaterNow
+                        ? (WaterOptimizationHooks.HasActiveLiquidFlow ? 2 : 3)
+                        : 1;
+                    // Keep Tile2 at full 15 Hz cadence so animated non-solid blocks (campfires, torches,
+                    // furnaces, fountains, monoliths) animate smoothly even while standing still.
+                    _scheduler.EnqueueFromRenderCount(renderCount, waterDivisor, tile2ThrottleDivisor: 1);
 
                     if (GpuLightingHooks.Installed)
                     {
                         bool gpuNow = GpuLightingHooks.IsActiveNow;
                         if (gpuNow != GpuLightingHooks.TileTargetIsAlbedo) _scheduler.Enqueue(RenderTargetJob.Tile);
                         if (gpuNow != GpuLightingHooks.WallTargetIsAlbedo) _scheduler.Enqueue(RenderTargetJob.Wall);
+                        if (gpuTile2Now != GpuLightingHooks.Tile2TargetIsAlbedo || (gpuTile2Now && GpuLightingHooks.IsTile2Dirty))
+                            _scheduler.Enqueue(RenderTargetJob.Tile2);
+                        if (gpuWaterNow != GpuLightingHooks.WaterTargetIsAlbedo) _scheduler.Enqueue(RenderTargetJob.Water);
+                        if (gpuWaterNow != GpuLightingHooks.BackWaterTargetIsAlbedo) _scheduler.Enqueue(RenderTargetJob.BackWater);
                     }
 
                     if (_tileSliceState.Active)
@@ -487,6 +548,20 @@ namespace TerrariaFpsStub
         {
             if (GraphicsDeviceHooks.Recovery.Stale || GraphicsDeviceHooks.BatchOpen)
                 throw new InvalidOperationException("World redraw interrupted by device change or unfinished batch.");
+        }
+
+        private static void RebuildWithOptionalAlbedo(object layer, Action draw, bool isAlbedo)
+        {
+            if (isAlbedo)
+            {
+                GpuLightingHooks.BeginAlbedoRender();
+                try { Rebuild(layer, draw); }
+                finally { GpuLightingHooks.EndAlbedoRender(); }
+            }
+            else
+            {
+                Rebuild(layer, draw);
+            }
         }
 
         private static void Rebuild(object layer, Action draw)
@@ -570,6 +645,8 @@ namespace TerrariaFpsStub
                             UpdateLayer(wsl, NoOpRenderAction);
                             _backWaterCleanEmpty = true;
                         }
+                        _lastBackWaterAnimFrame = -1;
+                        _backWaterScrollCycles = 0;
                         BackWaterSkipped++;
                     }
                     else
@@ -579,24 +656,187 @@ namespace TerrariaFpsStub
                             UpdateLayer(wsl, NoOpRenderAction);
                             _waterCleanEmpty = true;
                         }
+                        _lastWaterAnimFrame = -1;
+                        _waterScrollCycles = 0;
                         WaterSkipped++;
                     }
                     return;
                 }
             }
 
+            bool useGpuLight = GpuLightingHooks.Installed && GpuLightingHooks.IsActiveNow && GpuLightingHooks.IsWaterGpuLightingReady;
+            if (useGpuLight && TryRunIncrementalWaterScroll(isBackWater, wsl))
+            {
+                if (isBackWater)
+                {
+                    _backWaterCleanEmpty = false;
+                    BackWaterDrawn++;
+                    BackWaterScrollUpdates++;
+                }
+                else
+                {
+                    _waterCleanEmpty = false;
+                    WaterDrawn++;
+                    WaterScrollUpdates++;
+                }
+                return;
+            }
+
             if (isBackWater)
             {
                 _backWaterCleanEmpty = false;
+                _backWaterScrollCycles = 0;
                 BackWaterDrawn++;
-                UpdateLayer(wsl, _renderBackWaterAction);
+                if (useGpuLight)
+                {
+                    GpuLightingHooks.BeginAlbedoRender();
+                    try { UpdateLayer(wsl, _renderBackWaterAction); }
+                    finally { GpuLightingHooks.EndAlbedoRender(); }
+                    GpuLightingHooks.NotifyWaterTargetUpdated(true, true);
+                    _lastBackWaterAnimFrame = WaterOptimizationHooks.CurrentAnimationFrame;
+                }
+                else
+                {
+                    UpdateLayer(wsl, _renderBackWaterAction);
+                    GpuLightingHooks.NotifyWaterTargetUpdated(true, false);
+                    _lastBackWaterAnimFrame = -1;
+                }
             }
             else
             {
                 _waterCleanEmpty = false;
+                _waterScrollCycles = 0;
                 WaterDrawn++;
-                UpdateLayer(wsl, _renderWaterAction);
+                if (useGpuLight)
+                {
+                    GpuLightingHooks.BeginAlbedoRender();
+                    try { UpdateLayer(wsl, _renderWaterAction); }
+                    finally { GpuLightingHooks.EndAlbedoRender(); }
+                    GpuLightingHooks.NotifyWaterTargetUpdated(false, true);
+                    _lastWaterAnimFrame = WaterOptimizationHooks.CurrentAnimationFrame;
+                }
+                else
+                {
+                    UpdateLayer(wsl, _renderWaterAction);
+                    GpuLightingHooks.NotifyWaterTargetUpdated(false, false);
+                    _lastWaterAnimFrame = -1;
+                }
             }
+        }
+
+        private static bool TryRunIncrementalWaterScroll(bool isBackWater, object wsl)
+        {
+            if (!_slicingSupported || _waterReadWslBounds == null || _waterReadCamOrigin == null || _waterExecuteScrollBlit == null)
+                return false;
+
+            bool isAlbedo = isBackWater ? GpuLightingHooks.BackWaterTargetIsAlbedo : GpuLightingHooks.WaterTargetIsAlbedo;
+            if (!isAlbedo || !WaterOptimizationHooks.Installed
+                || WaterOptimizationHooks.WaveQuality != 0
+                || WaterOptimizationHooks.HasActiveLiquidFlow)
+            {
+                return false;
+            }
+
+            // Safety check: only reuse cached interior when LiquidRenderer._animationFrame is unchanged,
+            // otherwise the scroll blit would mix two different water animation frames (visible seam).
+            int curAnim = WaterOptimizationHooks.CurrentAnimationFrame;
+            int lastAnim = isBackWater ? _lastBackWaterAnimFrame : _lastWaterAnimFrame;
+            if (curAnim < 0 || curAnim != lastAnim)
+                return false;
+
+            int cycles = isBackWater ? _backWaterScrollCycles : _waterScrollCycles;
+            if (cycles >= WaterPeriodicRefreshCycles)
+                return false;
+
+            if (!_waterReadWslBounds(wsl, out int tw, out int th, out float oldPosX, out float oldPosY))
+                return false;
+
+            object curRt = _getWslTarget(wsl);
+            if (curRt == null)
+                return false;
+
+            _waterReadCamOrigin(curRt, out float newScreenX, out float newScreenY,
+                out float newTargetX, out float newTargetY, out int newScreenW, out int newScreenH);
+
+            int fullFirstX = (int)Math.Floor(newTargetX / 16.0) - 1;
+            int fullLastXExcl = (int)Math.Ceiling((newTargetX + tw) / 16.0) + 2;
+            int fullFirstY = (int)Math.Floor(newTargetY / 16.0) - 1;
+            int fullLastYExcl = (int)Math.Ceiling((newTargetY + th) / 16.0) + 2;
+
+            // Use seamOverlapTiles: 0 so translucent water is never alpha-blended twice over the blitted interior;
+            // LiquidRenderer.InternalPrepareDraw automatically reads a 2-tile neighbor halo outside drawArea.
+            ScrollCopyPlan plan = GpuLightingMath.ComputeScrollCopyPlan(
+                oldPosX, oldPosY, newTargetX, newTargetY,
+                tw, th,
+                fullFirstX, fullLastXExcl, fullFirstY, fullLastYExcl,
+                WaterScrollMarginTiles,
+                seamOverlapTiles: 0);
+
+            if (!plan.Valid)
+                return false;
+
+            SlicedLayerState state = isBackWater ? _backWaterSliceState : _waterSliceState;
+            if (!EnsureSliceBuffers(state, wsl))
+                return false;
+
+            object srcRt = _getWslTarget(wsl);
+            object dstRt = ReferenceEquals(srcRt, state.BufferA) ? state.BufferB : state.BufferA;
+            if (srcRt == null || dstRt == null)
+                return false;
+
+            Action renderAction = isBackWater ? _renderBackWaterAction : _renderWaterAction;
+            _pendingWaterPlan = plan;
+            _pendingWaterRenderAction = renderAction;
+
+            GpuLightingHooks.BeginAlbedoRender();
+            try
+            {
+                _lastPass = renderAction;
+                _waterExecuteScrollBlit(
+                    srcRt, dstRt,
+                    plan.SrcX, plan.SrcY, plan.DstX, plan.DstY, plan.CopyW, plan.CopyH,
+                    newScreenX, newScreenY, newScreenW, newScreenH,
+                    plan.HasStrip1 ? _runWaterStrip1Delegate : null,
+                    plan.HasStrip2 ? _runWaterStrip2Delegate : null);
+            }
+            finally
+            {
+                GpuLightingHooks.EndAlbedoRender();
+                WaterOptimizationHooks.ClearScrollStrip();
+                _pendingWaterRenderAction = null;
+            }
+
+            CheckPass();
+            _commitWslTarget(wsl, dstRt, newTargetX, newTargetY);
+            DisposeIfOriginal(srcRt, state);
+            GpuLightingHooks.NotifyWaterTargetUpdated(isBackWater, true);
+
+            if (isBackWater) _backWaterScrollCycles = cycles + 1;
+            else _waterScrollCycles = cycles + 1;
+            return true;
+        }
+
+        private static void RunPendingWaterStrip1()
+        {
+            RunWaterStrip(_pendingWaterPlan.Strip1X0, _pendingWaterPlan.Strip1X1,
+                _pendingWaterPlan.Strip1Y0, _pendingWaterPlan.Strip1Y1);
+        }
+
+        private static void RunPendingWaterStrip2()
+        {
+            RunWaterStrip(_pendingWaterPlan.Strip2X0, _pendingWaterPlan.Strip2X1,
+                _pendingWaterPlan.Strip2Y0, _pendingWaterPlan.Strip2Y1);
+        }
+
+        private static void RunWaterStrip(int x0, int x1, int y0, int y1)
+        {
+            if (x1 <= x0 || y1 <= y0) return;
+            if (!WaterOptimizationHooks.HasLiquidInRect(x0 - 1, y0 - 1, (x1 - x0) + 2, (y1 - y0) + 2))
+                return;
+
+            WaterOptimizationHooks.SetScrollStrip(x0, x1, y0, y1);
+            try { _pendingWaterRenderAction(); }
+            finally { WaterOptimizationHooks.ClearScrollStrip(); }
         }
 
         private static void ExecuteTile2Job(int tile2Slices)
@@ -604,15 +844,23 @@ namespace TerrariaFpsStub
             object t2 = _getTile2Target();
             if (t2 == null) return;
 
+            bool gpuAlbedo = GpuLightingHooks.Installed && GpuLightingHooks.IsActiveNow && GpuLightingHooks.IsTile2GpuLightingReady;
+
             if (tile2Slices >= 2)
             {
-                StepSlicedTile2(tile2Slices);
+                StepSlicedTile2(tile2Slices, gpuAlbedo);
                 return;
             }
 
             _executingScheduledTile = true;
+            if (gpuAlbedo) GpuLightingHooks.BeginAlbedoRender();
             try { UpdateLayer(t2, _renderTiles2Action); }
-            finally { _executingScheduledTile = false; }
+            finally
+            {
+                if (gpuAlbedo) GpuLightingHooks.EndAlbedoRender();
+                _executingScheduledTile = false;
+            }
+            GpuLightingHooks.NotifyTile2TargetUpdated(gpuAlbedo);
         }
 
         private static void ExecuteTileJob(int tileSlices)
@@ -881,7 +1129,7 @@ namespace TerrariaFpsStub
             }
         }
 
-        private static void StepSlicedTile2(int sliceCount)
+        private static void StepSlicedTile2(int sliceCount, bool isAlbedo = false)
         {
             object wsl = _getTile2Target();
             if (wsl == null) { _tile2SliceState.ResetJob(); return; }
@@ -892,6 +1140,7 @@ namespace TerrariaFpsStub
                 _executingScheduledTile = true;
                 try { UpdateLayer(wsl, _renderTiles2Action); }
                 finally { _executingScheduledTile = false; }
+                GpuLightingHooks.NotifyTile2TargetUpdated(false);
                 return;
             }
 
@@ -902,7 +1151,7 @@ namespace TerrariaFpsStub
                 _tile2SliceState.StagingTarget = ReferenceEquals(currentTarget, _tile2SliceState.BufferA)
                     ? _tile2SliceState.BufferB : _tile2SliceState.BufferA;
                 _tile2SliceState.Active = true;
-                _tile2SliceState.IsAlbedoJob = false;
+                _tile2SliceState.IsAlbedoJob = isAlbedo;
                 _tile2SliceState.SliceIndex = 0;
                 _tile2SliceState.SliceCount = sliceCount;
             }
@@ -913,6 +1162,7 @@ namespace TerrariaFpsStub
                 _executingScheduledTile = true;
                 try { UpdateLayer(wsl, _renderTiles2Action); }
                 finally { _executingScheduledTile = false; }
+                GpuLightingHooks.NotifyTile2TargetUpdated(false);
                 return;
             }
 
@@ -923,10 +1173,12 @@ namespace TerrariaFpsStub
             bool swappedSpecial = tr != null && _tile2SpecialCache != null && _tile2SpecialCache.BeginSlice(tr);
             bool commitSpecial = false;
 
+            bool useAlbedo = _tile2SliceState.IsAlbedoJob;
             _executingScheduledTile = true;
             _activeSliceKind = ActiveSliceKind.NonSolidTile;
             _activeSliceIndex = idx;
             _activeSliceCount = total;
+            if (useAlbedo) GpuLightingHooks.BeginAlbedoRender();
             try
             {
                 _lastPass = _renderTiles2Action;
@@ -947,6 +1199,7 @@ namespace TerrariaFpsStub
                     object prev = _getWslTarget(wsl);
                     _commitWslTarget(wsl, _tile2SliceState.StagingTarget, _tile2SliceState.AnchorTargetX, _tile2SliceState.AnchorTargetY);
                     DisposeIfOriginal(prev, _tile2SliceState);
+                    GpuLightingHooks.NotifyTile2TargetUpdated(useAlbedo);
                     _tile2SliceState.ResetJob();
                     _slicedTile2Commits++;
                     commitSpecial = true;
@@ -954,6 +1207,7 @@ namespace TerrariaFpsStub
             }
             finally
             {
+                if (useAlbedo) GpuLightingHooks.EndAlbedoRender();
                 if (swappedSpecial) _tile2SpecialCache.EndSlice(tr, commitSpecial);
                 _activeSliceKind = ActiveSliceKind.None;
                 _executingScheduledTile = false;
@@ -1010,6 +1264,7 @@ namespace TerrariaFpsStub
             {
                 ExecuteWaterJob(isBackWater: false);
                 _scheduler.NotifyCompleted(RenderTargetJob.Water);
+                _scheduler.NotifyOffscreenWaterCompleted(isBackWater: false);
             }
 
             object backWater = _getBackWaterTarget();
@@ -1017,6 +1272,7 @@ namespace TerrariaFpsStub
             {
                 ExecuteWaterJob(isBackWater: true);
                 _scheduler.NotifyCompleted(RenderTargetJob.BackWater);
+                _scheduler.NotifyOffscreenWaterCompleted(isBackWater: true);
             }
 
             object bg = _getBackgroundTarget();
@@ -1096,8 +1352,21 @@ namespace TerrariaFpsStub
             if (tile2 != null && _isPartiallyOffscreen(tile2))
             {
                 if (_tile2SliceState.Active) { _tile2SliceState.ResetJob(); _slicedAborts++; }
-                UpdateLayer(tile2, _renderTiles2Action);
+                bool gpuTile2 = GpuLightingHooks.Installed && GpuLightingHooks.IsActiveNow && GpuLightingHooks.IsTile2GpuLightingReady;
+                if (gpuTile2)
+                {
+                    GpuLightingHooks.BeginAlbedoRender();
+                    try { UpdateLayer(tile2, _renderTiles2Action); }
+                    finally { GpuLightingHooks.EndAlbedoRender(); }
+                    GpuLightingHooks.NotifyTile2TargetUpdated(true);
+                }
+                else
+                {
+                    UpdateLayer(tile2, _renderTiles2Action);
+                    GpuLightingHooks.NotifyTile2TargetUpdated(false);
+                }
                 _scheduler.NotifyCompleted(RenderTargetJob.Tile2);
+                _scheduler.NotifyOffscreenTile2Completed();
             }
         }
 

@@ -46,6 +46,9 @@ namespace TerrariaFpsStub
         private static double _targetFrameTime = DefaultTargetFrameTime;
         private static FieldInfo _frameSkipModeField;
         private static object _frameSkipOffValue;
+        private static FieldInfo _updateTimeAccumField;
+        private static bool _wasFocused = true;
+        private static bool _wasRecovering;
         private static FieldInfo _updateTimeAccumulatorField;
         private static FieldInfo _showSplashField;
         private static FieldInfo _renderCountField;
@@ -339,12 +342,32 @@ namespace TerrariaFpsStub
                 if (!_settings.VanillaBaseline && _settings.EnableGpuLighting)
                 {
                     GpuLightingHooks.Install(_harmony, _terrariaAssembly, _settings);
+                    if (!GpuLightingHooks.Installed) warnings.Add("GPU lighting unavailable");
                 }
                 if (!_settings.VanillaBaseline)
                 {
-                    EntityCullingHooks.Install(_harmony, _terrariaAssembly);
-                    WaterOptimizationHooks.Install(_harmony, _terrariaAssembly);
-                    NatureBatchHooks.Install(_harmony, _terrariaAssembly);
+                    if (_versionSupported && !HudRefreshHooks.Install(_harmony, mainType, _settings))
+                        warnings.Add("UI refresh limit unavailable");
+                    if (_settings.EnableParticleCache)
+                    {
+                        EntityCullingHooks.Install(_harmony, _terrariaAssembly);
+                        DustBatchCacheHooks.Install(_harmony, _terrariaAssembly);
+                        PostDrawTilesCacheHooks.Install(_harmony, _terrariaAssembly);
+                        NatureBatchHooks.Install(_harmony, _terrariaAssembly);
+                    }
+                    if (_settings.EnableEntityOpt)
+                    {
+                        ActiveNpcCompactionHooks.Install(_harmony, _terrariaAssembly);
+                        ActivePlayerCompactionHooks.Install(_harmony, _terrariaAssembly);
+                    }
+                    if (_settings.EnableTextCache)
+                    {
+                        TextLayoutCacheHooks.Install(_harmony, _terrariaAssembly);
+                    }
+                    if (_settings.EnableWaterOpt)
+                    {
+                        WaterOptimizationHooks.Install(_harmony, _terrariaAssembly);
+                    }
                     ScreenPassOptimizationHooks.Install(_harmony, _terrariaAssembly);
                 }
                 if (_settings.Bench != null && _settings.Bench.Enabled)
@@ -401,6 +424,7 @@ namespace TerrariaFpsStub
             }
 
             _frameSkipModeField = mainType.GetField("FrameSkipMode", StaticAny);
+            _updateTimeAccumField = mainType.GetField("UpdateTimeAccumulator", StaticAny);
             if (_frameSkipModeField != null && _frameSkipModeField.FieldType.IsEnum)
             {
                 try
@@ -545,6 +569,20 @@ namespace TerrariaFpsStub
             }
         }
 
+        private static void ClampUpdateAccumulator()
+        {
+            if (_updateTimeAccumField == null) return;
+            try
+            {
+                object val = _updateTimeAccumField.GetValue(null);
+                if (val is double d && d > 0.017)
+                {
+                    _updateTimeAccumField.SetValue(null, 0.016666666666666666);
+                }
+            }
+            catch { }
+        }
+
         private static MethodInfo FindGameTimeMethod(Type type, string name, BindingFlags flags)
         {
             foreach (MethodInfo m in type.GetMethods(flags))
@@ -567,6 +605,18 @@ namespace TerrariaFpsStub
             {
                 try { _settings.IsGameFocused = (bool)_isActiveProp.GetValue(__instance, null); } catch { }
             }
+
+            // Clamp Terraria's UpdateTimeAccumulator on focus return or graphics device recovery
+            // so Alt+Tab never causes a 150-200+ TPS fast-forward catch-up burst.
+            var rec = GraphicsDeviceHooks.Recovery;
+            bool isFocused = _settings.IsGameFocused;
+            bool isRecovering = rec.Resetting || rec.Stale || rec.Rebuilding || rec.Validating;
+            if ((!_wasFocused && isFocused) || isRecovering || (_wasRecovering && !isRecovering))
+            {
+                ClampUpdateAccumulator();
+            }
+            _wasFocused = isFocused;
+            _wasRecovering = isRecovering;
 
             ObserveProfilerContext();
 
@@ -851,6 +901,7 @@ namespace TerrariaFpsStub
                 StubLogger.Info($"Menu state changed: gameMenu={inMenu} (targetFps={_settings.GetEffectiveTargetFps()}, lightingMode={ReadLightingMode()}).");
             }
             _settings.IsInGameMenu = inMenu;
+            HudRefreshHooks.BeginFrame(_drawStartTimestamp);
             ObserveFeatures(inMenu, curMode);
             if (!_settings.VanillaBaseline)
             {
@@ -867,7 +918,8 @@ namespace TerrariaFpsStub
             _profiler?.Begin(ProfilePass.Interp);
             try
             {
-                _interpolation.PreDraw(t, tickRan, continuous, _settings);
+                bool skipDust = !tickRan && DustBatchCacheHooks.IsCacheValidForReplay;
+                _interpolation.PreDraw(t, tickRan, continuous, _settings, skipDust);
             }
             finally
             {
@@ -1186,6 +1238,7 @@ namespace TerrariaFpsStub
 
             if (_lastPeriodicDiagTimestamp == 0 || (now - _lastPeriodicDiagTimestamp) / (double)Stopwatch.Frequency >= 3.0)
             {
+                HudRefreshHooks.Report(now);
                 _lastPeriodicDiagTimestamp = now;
                 double ticksToMs = 1000.0 / Stopwatch.Frequency;
                 double drwMs = _accDrawSamples > 0 ? (_accDrawTicks * ticksToMs / _accDrawSamples) : 0;

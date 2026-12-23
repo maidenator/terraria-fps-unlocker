@@ -13,6 +13,7 @@ public class IpcProtocolTests
             Fps = 165,
             PowerSave = true,
             PowerSaveFps = 25,
+            UiFps = 75,
             Interpolation = true,
             InterpolateEntities = false,
             InterpolateGore = true,
@@ -22,7 +23,11 @@ public class IpcProtocolTests
             EnableNineSliceBatch = true,
             EnableRtStagger = false,
             RtSliceCount = 4,
-            EnableGpuLighting = true
+            EnableGpuLighting = true,
+            EnableWaterOpt = false,
+            EnableParticleCache = true,
+            EnableEntityOpt = false,
+            EnableTextCache = true
         });
 
         var values = new Dictionary<string, string>();
@@ -33,6 +38,7 @@ public class IpcProtocolTests
         Assert.Equal("165", values["fps"]);
         Assert.Equal("1", values["powersave"]);
         Assert.Equal("25", values["powersavefps"]);
+        Assert.Equal("75", values["ui_fps"]);
         Assert.Equal("1", values["interp"]);
         Assert.Equal("0", values["interp_ent"]);
         Assert.Equal("1", values["interp_gore"]);
@@ -43,6 +49,10 @@ public class IpcProtocolTests
         Assert.Equal("0", values["rt_stagger"]);
         Assert.Equal("4", values["rt_slice"]);
         Assert.Equal("1", values["gpu_light"]);
+        Assert.Equal("0", values["water_opt"]);
+        Assert.Equal("1", values["particle_cache"]);
+        Assert.Equal("0", values["entity_opt"]);
+        Assert.Equal("1", values["text_cache"]);
     }
 
     [Theory]

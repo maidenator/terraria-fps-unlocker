@@ -490,6 +490,7 @@ public sealed class ProcessService : IDisposable
             "--pipe", pipeName,
             "--fps", cfg.EffectiveConfiguredFps.ToString(CultureInfo.InvariantCulture),
             "--powersave", cfg.UsePowerSave ? "1" : "0",
+            "--ui-fps", cfg.UiFps.ToString(CultureInfo.InvariantCulture),
             "--powersavefps", cfg.PowerSaveFps.ToString(CultureInfo.InvariantCulture),
             "--interp", cfg.EnableInterpolation ? "1" : "0",
             "--interp-ent", cfg.InterpolateEntities ? "1" : "0",
@@ -501,7 +502,11 @@ public sealed class ProcessService : IDisposable
             "--nine-slice-batch", cfg.EnableNineSliceBatch ? "1" : "0",
             "--rt-stagger", cfg.EnableRtStagger ? "1" : "0",
             "--rt-slice", cfg.RtSliceCount.ToString(CultureInfo.InvariantCulture),
-            "--gpu-light", cfg.EnableGpuLighting ? "1" : "0"
+            "--gpu-light", cfg.EnableGpuLighting ? "1" : "0",
+            "--water-opt", cfg.EnableWaterOpt ? "1" : "0",
+            "--particle-cache", cfg.EnableParticleCache ? "1" : "0",
+            "--entity-opt", cfg.EnableEntityOpt ? "1" : "0",
+            "--text-cache", cfg.EnableTextCache ? "1" : "0"
         };
 
         if (cfg.UseCustomRes)
