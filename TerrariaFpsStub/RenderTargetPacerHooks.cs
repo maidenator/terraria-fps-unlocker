@@ -420,7 +420,6 @@ namespace TerrariaFpsStub
                     GpuLightingHooks.NotifyTile2TargetUpdated(gpuTile2);
 
                     recovery.Rebuilt();
-                    GraphicsDeviceHooks.Abort();
                     return false;
                 }
                 // Keep our freshly rebuilt targets intact during the 2 validation frames rather

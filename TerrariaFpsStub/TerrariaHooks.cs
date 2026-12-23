@@ -228,6 +228,7 @@ namespace TerrariaFpsStub
             // before installing rendering hooks, so later manual resolution changes still work.
             if (_settings.ResolutionWidth > 0)
                 GraphicsDeviceHooks.ApplyResolution(__instance, _settings.ResolutionWidth, _settings.ResolutionHeight);
+            GraphicsDeviceHooks.ApplyDarkWindowBackground(__instance);
             InstallMainHooks(__instance?.GetType());
             try
             {

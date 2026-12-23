@@ -5,6 +5,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.InteropServices;
 using HarmonyLib;
 
 namespace TerrariaFpsStub
@@ -75,6 +76,64 @@ namespace TerrariaFpsStub
             var device = Expression.Property(instance, "GraphicsDevice");
             _active = Expression.Lambda<Func<bool>>(Expression.Property(instance, "IsActive")).Compile();
             _device = Expression.Lambda<Func<object>>(device).Compile();
+        }
+
+        private const int GCL_HBRBACKGROUND = -10;
+        private const int BLACK_BRUSH = 4;
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr GetStockObject(int fnObject);
+
+        [DllImport("user32.dll", EntryPoint = "SetClassLongW")]
+        private static extern uint SetClassLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", EntryPoint = "SetClassLongPtrW")]
+        private static extern IntPtr SetClassLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        /// <summary>
+        /// Replaces XNA's default light-gray/white WinForms window background and Win32 class brush
+        /// with pure black so fullscreen Alt+Tab transitions do not flash white on WM_ERASEBKGND.
+        /// </summary>
+        internal static void ApplyDarkWindowBackground(object game)
+        {
+            try
+            {
+                object window = Read(game, "Window");
+                if (window == null) return;
+                IntPtr hwnd = (IntPtr)Read(window, "Handle");
+                if (hwnd == IntPtr.Zero) return;
+
+                IntPtr blackBrush = GetStockObject(BLACK_BRUSH);
+                if (blackBrush != IntPtr.Zero)
+                {
+                    if (IntPtr.Size == 8) SetClassLongPtr64(hwnd, GCL_HBRBACKGROUND, blackBrush);
+                    else SetClassLong32(hwnd, GCL_HBRBACKGROUND, blackBrush.ToInt32());
+                }
+
+                // Also set the underlying WinForms Control.BackColor = Color.Black if WinForms is loaded.
+                foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (!string.Equals(asm.GetName().Name, "System.Windows.Forms", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    Type controlType = asm.GetType("System.Windows.Forms.Control", false);
+                    MethodInfo fromHandle = controlType?.GetMethod("FromHandle", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(IntPtr) }, null);
+                    object ctrl = fromHandle?.Invoke(null, new object[] { hwnd });
+                    PropertyInfo backColorProp = ctrl?.GetType().GetProperty("BackColor", BindingFlags.Public | BindingFlags.Instance);
+                    if (backColorProp != null && backColorProp.CanWrite)
+                    {
+                        PropertyInfo blackProp = backColorProp.PropertyType.GetProperty("Black", BindingFlags.Public | BindingFlags.Static);
+                        if (blackProp != null)
+                        {
+                            backColorProp.SetValue(ctrl, blackProp.GetValue(null, null), null);
+                        }
+                    }
+                    break;
+                }
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn("Graphics: could not set black window background: " + ex.Message);
+            }
         }
 
         internal static void ApplyResolution(object game, int width, int height)
