@@ -13,6 +13,16 @@ namespace TerrariaFpsStub
         public const float MaxCameraDeltaPx = 96f;
         public const int MaxCachedSprites = 4096;
 
+        /// <summary>
+        /// Interpolation fraction used whenever dust is drawn into the cache. Replays show the captured
+        /// positions for the whole tick, so capturing at the live fraction would bake a different offset
+        /// into every tick. Halfway keeps cached dust closest, on average, to live-interpolated entities.
+        /// </summary>
+        public const float CaptureFraction = 0.5f;
+
+        public static float DrawFraction(float liveFraction, bool drawIsCached) =>
+            drawIsCached ? CaptureFraction : liveFraction;
+
         public static bool CanReplay(
             bool cacheValid,
             bool isInMenu,

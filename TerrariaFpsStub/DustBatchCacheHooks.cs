@@ -47,6 +47,11 @@ namespace TerrariaFpsStub
         public static bool Installed => _installed;
         public static bool IsCacheValidForReplay => _installed && _cachedValid;
 
+        // Whether a capture works is only known after drawing, so predict it from the previous attempt.
+        // Ticks with dyed dust bypass the cache and keep interpolating every frame.
+        private static bool _lastCaptureSucceeded = true;
+        public static bool ExpectsCapture => _installed && _lastCaptureSucceeded;
+
         private static ReadFrameStateDelegate _readFrameState;
         private static ReadQueueStateDelegate _readQueueState;
         private static ReplayBatchDelegate _replayBatch;
@@ -285,7 +290,8 @@ namespace TerrariaFpsStub
             if (!_inDrawDust) return __exception;
             _inDrawDust = false;
 
-            if (__exception == null && _endCount == 1 && _capturedCount >= 0)
+            _lastCaptureSucceeded = __exception == null && _endCount == 1 && _capturedCount >= 0;
+            if (_lastCaptureSucceeded)
             {
                 _cachedValid = true;
                 _cachedUsesGpu = _captureUsesGpu;

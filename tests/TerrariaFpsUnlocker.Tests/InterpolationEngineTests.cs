@@ -374,6 +374,45 @@ public class InterpolationEngineTests
         engine.PostDraw();
     }
 
+    [Fact]
+    public void CachedDust_AdvancesEvenly_WhenTickPhaseVaries()
+    {
+        var dust = new FakeDust();
+        FakeMain.dust = new[] { dust };
+        try
+        {
+            var (engine, player, settings) = CreateBoundEngine();
+            engine.PreDraw(0f, tickRan: true, continuous: false, settings);
+            engine.PostDraw();
+
+            // The first frame after a tick lands at a different fraction each time at e.g. 144 FPS.
+            float[] phases = { 0.05f, 0.45f, 0.20f, 0.60f, 0.35f };
+            var cachedX = new List<float>();
+            for (int tick = 1; tick <= phases.Length; tick++)
+            {
+                dust.position.X = tick * 10f;
+                player.position.X = tick * 10f;
+                float t = phases[tick - 1];
+                engine.PreDraw(t, true, true, settings, skipDust: false, dustT: DustCachePolicy.DrawFraction(t, drawIsCached: true));
+                cachedX.Add(dust.position.X);
+                Assert.Equal((tick - 1 + t) * 10f, player.position.X, 3); // Entities keep the live fraction.
+                engine.PostDraw();
+                Assert.Equal(tick * 10f, dust.position.X, 3);
+            }
+
+            for (int i = 1; i < cachedX.Count; i++)
+                Assert.Equal(10f, cachedX[i] - cachedX[i - 1], 3);
+        }
+        finally { FakeMain.dust = Array.Empty<FakeDust>(); }
+    }
+
+    [Fact]
+    public void UncachedDust_KeepsLiveFraction()
+    {
+        Assert.Equal(0.3f, DustCachePolicy.DrawFraction(0.3f, drawIsCached: false));
+        Assert.Equal(DustCachePolicy.CaptureFraction, DustCachePolicy.DrawFraction(0.3f, drawIsCached: true));
+    }
+
     private static (InterpolationEngine Engine, FakePlayer Player, RuntimeSettings Settings) CreateBoundEngine()
     {
         FakeMain.gameMenu = false;
@@ -425,11 +464,20 @@ public class InterpolationEngineTests
 
     private sealed class FakeItem { public int type = 8; }
 
+    private sealed class FakeDust
+    {
+        public bool active = true;
+        public FakeVector position = new();
+        public FakeVector velocity = new();
+        public float rotation = 0f;
+    }
+
     private static class FakeMain
     {
         public static bool gameMenu;
         public static bool gamePaused;
         public static FakePlayer[] player = Array.Empty<FakePlayer>();
+        public static FakeDust[] dust = Array.Empty<FakeDust>();
         public static FakeVector CurrentPan = new();
         public static float cameraLerp;
     }

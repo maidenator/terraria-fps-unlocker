@@ -957,7 +957,8 @@ namespace TerrariaFpsStub
             try
             {
                 bool skipDust = !tickRan && DustBatchCacheHooks.IsCacheValidForReplay;
-                _interpolation.PreDraw(t, tickRan, continuous, _settings, skipDust);
+                float dustT = DustCachePolicy.DrawFraction(t, DustBatchCacheHooks.ExpectsCapture);
+                _interpolation.PreDraw(t, tickRan, continuous, _settings, skipDust, dustT);
             }
             finally
             {

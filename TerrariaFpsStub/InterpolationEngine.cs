@@ -612,7 +612,8 @@ namespace TerrariaFpsStub
 
         public bool IsGamePaused() => _getGamePaused != null && _getGamePaused();
 
-        public void PreDraw(float t, bool tickRan, bool continuous, RuntimeSettings settings, bool skipDust = false)
+        // A negative dustT means dust uses the live fraction like everything else.
+        public void PreDraw(float t, bool tickRan, bool continuous, RuntimeSettings settings, bool skipDust = false, float dustT = -1f)
         {
             _didSave = false;
             if (!IsBound || !settings.EnableInterpolation || IsInGameMenu())
@@ -634,7 +635,7 @@ namespace TerrariaFpsStub
                 _projectiles?.Apply(t, tickRan, continuous, smooth);
                 _items?.Apply(t, tickRan, continuous, smooth);
                 if (!skipDust)
-                    _dusts?.Apply(t, tickRan, continuous, smooth);
+                    _dusts?.Apply(dustT >= 0f ? dustT : t, tickRan, continuous, smooth);
                 if (_writeCurrentPan != null && !_panDisabled)
                     ApplyCameraPan(t, tickRan, continuous);
                 else
