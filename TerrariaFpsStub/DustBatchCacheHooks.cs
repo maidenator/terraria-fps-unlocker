@@ -15,7 +15,7 @@ namespace TerrariaFpsStub
     /// Eliminates redundant 6,000-slot Main.dust[] scans, Lighting.GetColor, Dust.GetAlpha, and
     /// per-particle SpriteBatch.Draw calls across same-tick frames while preserving exact visuals
     /// for all dust types, zoom levels, and gravity inversions. Automatically bypasses caching on
-    /// ticks with dyed dust (ArmorShaderData mid-loop flushes) or >4096 sprites.
+    /// ticks with dyed dust (ArmorShaderData mid-loop flushes) or >8192 sprites.
     /// </summary>
     internal static class DustBatchCacheHooks
     {

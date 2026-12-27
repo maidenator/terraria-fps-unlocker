@@ -11,7 +11,8 @@ namespace TerrariaFpsStub
     internal static class DustCachePolicy
     {
         public const float MaxCameraDeltaPx = 96f;
-        public const int MaxCachedSprites = 4096;
+        // Also the ceiling for GpuSpriteVertexCache: 8192 quads * 4 vertices is the most a signed 16-bit index can address.
+        public const int MaxCachedSprites = 8192;
 
         /// <summary>
         /// Interpolation fraction used whenever dust is drawn into the cache. Replays show the captured
