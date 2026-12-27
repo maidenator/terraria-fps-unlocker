@@ -31,6 +31,8 @@
     <Compile Include="..\..\TerrariaFpsStub\RuntimeSettings.cs" Link="Stub\RuntimeSettings.cs" />
     <Compile Include="..\..\TerrariaFpsStub\TickRateCounter.cs" Link="Stub\TickRateCounter.cs" />
     <Compile Include="..\..\TerrariaFpsStub\FramePacer.cs" Link="Stub\FramePacer.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\HighResolutionTimer.cs" Link="Stub\HighResolutionTimer.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\MouseRefreshDelegate.cs" Link="Stub\MouseRefreshDelegate.cs" />
     <Compile Include="..\..\TerrariaFpsStub\BenchmarkStats.cs" Link="Stub\BenchmarkStats.cs" />
     <Compile Include="..\..\TerrariaFpsStub\RenderTargetScheduler.cs" Link="Stub\RenderTargetScheduler.cs" />
     <Compile Include="..\..\TerrariaFpsStub\SlicedLayerState.cs" Link="Stub\SlicedLayerState.cs" />

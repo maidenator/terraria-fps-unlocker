@@ -130,4 +130,62 @@ public class FramePacerTests
         Assert.Equal(2 * TicksPerMs, getNow());
         Assert.Empty(sleeps);
     }
+
+    [Fact]
+    public void PreciseTimer_WaitsToHalfMillisecondMargin_ThenSpins()
+    {
+        long now = 0, spun = 0;
+        var waits = new List<long>();
+        var sleeps = new List<int>();
+        var pacer = new FramePacer(
+            TicksPerSecond, () => now, sleeps.Add,
+            () => { now += 100; spun += 100; }, _ => { now += 100; spun += 100; },
+            hundredNs => { waits.Add(hundredNs); now += hundredNs; return true; });
+        long frameDuration = (long)Math.Round(TicksPerSecond / 177.0);
+
+        pacer.Pace(177);
+        now += 2 * TicksPerMs;
+        pacer.Pace(177);
+
+        Assert.InRange(now, frameDuration, frameDuration + 200);
+        Assert.Equal(frameDuration - 2 * TicksPerMs - TicksPerMs / 2, Assert.Single(waits));
+        Assert.InRange(spun, 1, TicksPerMs / 2 + 200);
+        Assert.Empty(sleeps);
+    }
+
+    [Fact]
+    public void PreciseTimerFailure_FallsBackToSleepForGood()
+    {
+        long now = 0;
+        int attempts = 0;
+        var sleeps = new List<int>();
+        var pacer = new FramePacer(
+            TicksPerSecond, () => now,
+            ms => { sleeps.Add(ms); now += Math.Max(ms, 1) * TicksPerMs; },
+            () => now += 100, _ => now += 100,
+            _ => { attempts++; return false; });
+        long frameDuration = (long)Math.Round(TicksPerSecond / 60.0);
+
+        pacer.Pace(60);
+        for (int i = 1; i <= 3; i++)
+        {
+            pacer.Pace(60);
+            Assert.InRange(now, i * frameDuration, i * frameDuration + 200);
+        }
+
+        Assert.Equal(1, attempts);
+        Assert.False(pacer.UsesPreciseTimer);
+        Assert.NotEmpty(sleeps);
+    }
+
+    [Fact]
+    public void HighResolutionTimer_WaitsRoughlyAsAsked_WhenSupported()
+    {
+        using var timer = HighResolutionTimer.TryCreate();
+        if (timer == null) return; // Older Windows: the Sleep fallback is covered above.
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Assert.True(timer.Wait(20_000)); // 2 ms
+        Assert.InRange(sw.Elapsed.TotalMilliseconds, 1.0, 100.0); // Generous upper bound for busy CI machines.
+    }
 }
