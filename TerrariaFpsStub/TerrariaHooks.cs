@@ -339,6 +339,7 @@ namespace TerrariaFpsStub
                 {
                     RenderTargetPacerHooks.Install(_harmony, _terrariaAssembly, _settings);
                     if (!RenderTargetPacerHooks.Installed) warnings.Add("world redraw recovery unavailable");
+                    PlacementPreviewHooks.Install(_harmony, _terrariaAssembly);
                 }
                 if (!_settings.VanillaBaseline && _settings.EnableGpuLighting)
                 {

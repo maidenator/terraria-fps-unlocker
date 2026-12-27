@@ -36,6 +36,7 @@
     <Compile Include="..\..\TerrariaFpsStub\NatureBatchPartitioner.cs" Link="Stub\NatureBatchPartitioner.cs" />
     <Compile Include="..\..\TerrariaFpsStub\GraphicsRecoveryController.cs" Link="Stub\GraphicsRecoveryController.cs" />
     <Compile Include="..\..\TerrariaFpsStub\GraphicsDeviceHooks.cs" Link="Stub\GraphicsDeviceHooks.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\PlacementPreviewHooks.cs" Link="Stub\PlacementPreviewHooks.cs" />
     <Compile Include="..\..\TerrariaFpsStub\HudRefreshHooks.cs" Link="Stub\HudRefreshHooks.cs" />
     <Compile Include="..\..\TerrariaFpsStub\ScreenPassPolicy.cs" Link="Stub\ScreenPassPolicy.cs" />
     <Compile Include="..\..\TerrariaFpsStub\DustCachePolicy.cs" Link="Stub\DustCachePolicy.cs" />
