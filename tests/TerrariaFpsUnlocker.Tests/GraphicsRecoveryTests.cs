@@ -79,10 +79,7 @@ public class GraphicsRecoveryTests
         var r = new GraphicsRecoveryController();
         var layer = new object();
         RunFrames(r, layer); // Warm the same loop before measuring (including tiered JIT).
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        RunFrames(r, layer);
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.Equal(0, allocated);
+        AllocationTestHelper.AssertZeroAllocations(() => RunFrames(r, layer));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -122,9 +119,10 @@ public class GraphicsRecoveryTests
         Action<object, Action> update = (_, draw) => draw();
         Action pass = () => { };
         scope.Run(update, this, pass);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; i++) scope.Run(update, this, pass);
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        AllocationTestHelper.AssertZeroAllocations(() =>
+        {
+            for (int i = 0; i < 1000; i++) scope.Run(update, this, pass);
+        });
     }
 
     private sealed class Texture(int width, int height)
@@ -233,9 +231,10 @@ public class GraphicsRecoveryTests
         game.IsActive = false;
         Assert.True(GraphicsDeviceHooks.CanRedraw()); // healthy windowed rendering
         GraphicsDeviceHooks.BeginFrame();
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; i++) GraphicsDeviceHooks.BeginFrame();
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        AllocationTestHelper.AssertZeroAllocations(() =>
+        {
+            for (int i = 0; i < 1000; i++) GraphicsDeviceHooks.BeginFrame();
+        });
         game.GraphicsDevice.IsFullScreen = true;
         game.GraphicsDevice.StartReset();
         Assert.Contains("fullscreen=True", GraphicsDeviceHooks.Context());

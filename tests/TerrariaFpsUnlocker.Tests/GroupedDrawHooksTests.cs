@@ -53,9 +53,10 @@ public class GroupedDrawHooksTests
 
         profiler.BeginFrame(0);
         for(int i=0;i<128;i++) { fixture.Cached(1); fixture.Capture(); }
-        long before=GC.GetAllocatedBytesForCurrentThread();
-        for(int i=0;i<4096;i++) { fixture.Cached(1); fixture.Capture(); }
-        Assert.Equal(0,GC.GetAllocatedBytesForCurrentThread()-before);
+        AllocationTestHelper.AssertZeroAllocations(() =>
+        {
+            for(int i=0;i<4096;i++) { fixture.Cached(1); fixture.Capture(); }
+        });
         fixture.Throw=true;
         Assert.Throws<InvalidOperationException>(fixture.Capture);
         foreach(var target in targets) Assert.False(profiler.IsPassActive(target.Pass));

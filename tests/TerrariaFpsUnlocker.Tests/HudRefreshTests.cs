@@ -197,9 +197,10 @@ namespace TerrariaFpsUnlocker.Tests
             Assert.Equal(42, b.spriteQueue[0]);
             Assert.Equal(1, b.spriteQueue[1]);
             Assert.Same(Game.ResourceSetsManager, b.spriteTextures[1]);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 1000; i++) Draw();
-            Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+            AllocationTestHelper.AssertZeroAllocations(() =>
+            {
+                for (int i = 0; i < 1000; i++) Draw();
+            });
             now += Stopwatch.Frequency;
             Draw();
             Assert.Equal(2, Game.Calls);

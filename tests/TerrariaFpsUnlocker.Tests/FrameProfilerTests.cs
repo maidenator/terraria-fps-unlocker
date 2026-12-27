@@ -239,9 +239,10 @@ public class FrameProfilerTests
     {
         var profiler = new FrameProfiler { Enabled = true };
         for (int i = 0; i < 20; i++) Capture(i); // JIT all paths, including replacing a slow snapshot.
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 20; i < 1020; i++) Capture(i);
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        AllocationTestHelper.AssertZeroAllocations(() =>
+        {
+            for (int i = 20; i < 1020; i++) Capture(i);
+        });
 
         void Capture(int i)
         {

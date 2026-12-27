@@ -275,9 +275,10 @@ public class InterpolationEngineTests
     {
         var (engine, player, settings) = CreateBoundEngine();
         for (int i = 0; i < 128; i++) Draw();
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 4096; i++) Draw();
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        AllocationTestHelper.AssertZeroAllocations(() =>
+        {
+            for (int i = 0; i < 4096; i++) Draw();
+        });
         void Draw()
         {
             player.position.X += 1; player.itemLocation.X += 1;

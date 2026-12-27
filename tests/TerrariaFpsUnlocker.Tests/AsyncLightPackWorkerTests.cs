@@ -254,22 +254,23 @@ public class AsyncLightPackWorkerTests
         worker.ResetStats();
 
         const int burstCount = 200;
-        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < burstCount; i++)
+        int totalSubmitted = 0;
+        AllocationTestHelper.AssertZeroAllocations(() =>
         {
-            Assert.True(worker.TryBeginSubmit(w, h, out float[] rgb, out int cw, out int ch));
-            float val = (i == burstCount - 1) ? 1f : (i % 10) / 20f;
-            rgb[0] = val;
-            rgb[1] = val;
-            rgb[2] = val;
-            worker.CommitSubmit(areaX: i, areaY: i * 2, width: cw, height: ch, globalBrightness: 1f);
-        }
-        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
-
-        Assert.Equal(0L, allocAfter - allocBefore);
+            for (int i = 0; i < burstCount; i++)
+            {
+                Assert.True(worker.TryBeginSubmit(w, h, out float[] rgb, out int cw, out int ch));
+                float val = (i == burstCount - 1) ? 1f : (i % 10) / 20f;
+                rgb[0] = val;
+                rgb[1] = val;
+                rgb[2] = val;
+                worker.CommitSubmit(areaX: i, areaY: i * 2, width: cw, height: ch, globalBrightness: 1f);
+                totalSubmitted++;
+            }
+        });
 
         // Wait until worker drains all submissions
-        Assert.True(WaitUntil(() => worker.CompletedFrames + worker.DroppedSubmissions == burstCount));
+        Assert.True(WaitUntil(() => worker.CompletedFrames + worker.DroppedSubmissions == totalSubmitted));
 
         // Consume latest published frame; it must be the final frame from the burst
         uint[] latestPixels = Array.Empty<uint>();
@@ -288,8 +289,8 @@ public class AsyncLightPackWorkerTests
         Assert.Equal(burstCount - 1, latestAx);
         Assert.Equal((burstCount - 1) * 2, latestAy);
         Assert.Equal(GpuLightingMath.PackRgb(1f, 1f, 1f, 1f), latestPixels[0]);
-        Assert.Equal(burstCount, worker.SubmittedFrames);
-        Assert.Equal(burstCount, worker.CompletedFrames + worker.DroppedSubmissions);
+        Assert.Equal(totalSubmitted, worker.SubmittedFrames);
+        Assert.Equal(totalSubmitted, worker.CompletedFrames + worker.DroppedSubmissions);
         Assert.Equal(0, worker.WorkerErrors);
     }
 
