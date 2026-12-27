@@ -45,8 +45,7 @@ namespace TerrariaFpsStub
         // Cached reflection members
         private static double _targetFrameTime = DefaultTargetFrameTime;
         private static FieldInfo _frameSkipModeField;
-        private static object _frameSkipOffValue;
-        private static FieldInfo _updateTimeAccumField;
+        private static int _frameSkipOffValue;
         private static bool _wasFocused = true;
         private static bool _wasRecovering;
         private static FieldInfo _updateTimeAccumulatorField;
@@ -56,7 +55,6 @@ namespace TerrariaFpsStub
         private static FieldInfo _gameUpdateCountField;
         private static PropertyInfo _usingNewLightingProp;
         private static PropertyInfo _lightingModeProp;
-        private static PropertyInfo _isActiveProp;
         private static MethodInfo _lightTilesMethod;
 
         // Compiled hot-path getters (avoid per-frame FieldInfo.GetValue reflection)
@@ -66,27 +64,13 @@ namespace TerrariaFpsStub
         private static Func<bool> _getShowSplash;
         private static Func<bool> _getUsingNewLighting;
         private static Func<int> _getLightingMode;
+        private static Func<object, bool> _getIsActive;
+        private static Action<int> _setFrameSkipMode;
+        private static Action<int> _setRenderCount;
+        private static Action<double> _setUpdateTimeAccumulator;
 
-        // High-FPS mouse refresh reflection (Terraria.GameInput.PlayerInput + Microsoft.Xna.Framework.Input.Mouse)
-        private static MethodInfo _mouseGetStateMethod;
-        private static PropertyInfo _mouseXProp;
-        private static PropertyInfo _mouseYProp;
-        private static PropertyInfo _mouseScrollProp;
-        private static PropertyInfo _mouseLeftProp;
-        private static PropertyInfo _mouseMidProp;
-        private static PropertyInfo _mouseRightProp;
-        private static PropertyInfo _mouseXb1Prop;
-        private static PropertyInfo _mouseXb2Prop;
-        private static ConstructorInfo _mouseStateCtor;
-        private static FieldInfo _piMouseXField;
-        private static FieldInfo _piMouseYField;
-        private static FieldInfo _piMouseInfoField;
-        private static FieldInfo _piRawMouseScaleField;
-        private static FieldInfo _vecXField;
-        private static FieldInfo _vecYField;
-        private static MethodInfo _piUpdateMainMouseMethod;
-        private static MethodInfo _piCacheMouseForZoomMethod;
-        private static bool _mouseRefreshReady;
+        // High-FPS mouse refresh (Terraria.GameInput.PlayerInput + Microsoft.Xna.Framework.Input.Mouse)
+        private static Action _refreshMouse;
 
         // Tick / lighting cadence state (game thread only)
         private static uint _lastUpdateCount;
@@ -104,6 +88,7 @@ namespace TerrariaFpsStub
         private static long _drawStartTimestamp;
         private static long _lastDrawExitTimestamp;
         private static long _lastPostPresentPaceTicks;
+        private static long _telemetryCarryTicks;
         private static long _accDrawTicks;
         private static long _accBetweenTicks;
         private static long _accPaceTicks;
@@ -296,7 +281,7 @@ namespace TerrariaFpsStub
                     return;
                 }
 
-                HarmonyMethod transpiler = (!_settings.VanillaBaseline && _lightTilesMethod != null && _renderCountField != null && _usingNewLightingProp != null)
+                HarmonyMethod transpiler = (!_settings.VanillaBaseline && _lightTilesMethod != null && _setRenderCount != null && _usingNewLightingProp != null)
                     ? new HarmonyMethod(typeof(TerrariaHooks), nameof(DoDrawTranspiler))
                     : null;
                 if (!_settings.VanillaBaseline && transpiler == null) warnings.Add("lighting cadence unavailable");
@@ -394,7 +379,7 @@ namespace TerrariaFpsStub
                 StubLogger.Info(
                     $"TerrariaHighFPS-style hooks installed: update={mainType.Name}.{mainUpdateMethod?.Name}, " +
                     $"draw={mainType.Name}.{doDrawMethod.Name}, pace={(_endDrawPacingPatched ? "EndDraw" : "PreDraw")}, " +
-                    $"mouseRefresh={_mouseRefreshReady}, vanillaBaseline={_settings.VanillaBaseline}, lightingCadence={_lightingCadencePatched}, rtStagger={RenderTargetPacerHooks.Installed}, gpuLight={GpuLightingHooks.Installed}, " +
+                    $"highResTimer={_pacer.UsesPreciseTimer}, mouseRefresh={_refreshMouse != null}, vanillaBaseline={_settings.VanillaBaseline}, lightingCadence={_lightingCadencePatched}, rtStagger={RenderTargetPacerHooks.Installed}, gpuLight={GpuLightingHooks.Installed}, " +
                     $"interpolationCore={_interpolationCoreBound}, targetFrameTime={_targetFrameTime:F6}s, status='{_settings.HookStatus}'.");
             }
             catch (Exception ex)
@@ -437,22 +422,11 @@ namespace TerrariaFpsStub
             Type gameType = mainType.BaseType;
             if (gameType != null)
             {
-                _isActiveProp = gameType.GetProperty("IsActive", InstanceAny);
+                _getIsActive = RenderTargetSliceDelegates.BuildInstanceBoolGetter(
+                    gameType, gameType.GetProperty("IsActive", InstanceAny)?.GetGetMethod(true));
             }
 
             _frameSkipModeField = mainType.GetField("FrameSkipMode", StaticAny);
-            _updateTimeAccumField = mainType.GetField("UpdateTimeAccumulator", StaticAny);
-            if (_frameSkipModeField != null && _frameSkipModeField.FieldType.IsEnum)
-            {
-                try
-                {
-                    _frameSkipOffValue = Enum.Parse(_frameSkipModeField.FieldType, "Off", true);
-                }
-                catch
-                {
-                    _frameSkipOffValue = Enum.ToObject(_frameSkipModeField.FieldType, 0);
-                }
-            }
 
             _updateTimeAccumulatorField = mainType.GetField("UpdateTimeAccumulator", StaticAny);
             _showSplashField = mainType.GetField("showSplash", StaticAny);
@@ -493,10 +467,20 @@ namespace TerrariaFpsStub
                 Enum.GetUnderlyingType(_frameSkipModeField.FieldType) == typeof(int))
             {
                 _getFrameSkipMode = BuildStaticFieldGetter<int>(_frameSkipModeField);
+                _setFrameSkipMode = RenderTargetSliceDelegates.BuildStaticFieldSetter<int>(_frameSkipModeField);
+                try { _frameSkipOffValue = Convert.ToInt32(Enum.Parse(_frameSkipModeField.FieldType, "Off", true)); }
+                catch (ArgumentException) { _frameSkipOffValue = 0; }
             }
 
             _getUpdateTimeAccumulator = _updateTimeAccumulatorField != null && _updateTimeAccumulatorField.FieldType == typeof(double)
                 ? BuildStaticFieldGetter<double>(_updateTimeAccumulatorField)
+                : null;
+
+            _setUpdateTimeAccumulator = _updateTimeAccumulatorField != null && _updateTimeAccumulatorField.FieldType == typeof(double)
+                ? RenderTargetSliceDelegates.BuildStaticFieldSetter<double>(_updateTimeAccumulatorField)
+                : null;
+            _setRenderCount = _renderCountField != null && _renderCountField.FieldType == typeof(int)
+                ? RenderTargetSliceDelegates.BuildStaticFieldSetter<int>(_renderCountField)
                 : null;
 
             _getGameUpdateCount = null;
@@ -530,74 +514,19 @@ namespace TerrariaFpsStub
         {
             try
             {
-                const BindingFlags StaticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-                const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-
-                Type piType = terrariaAssembly.GetType("Terraria.GameInput.PlayerInput", throwOnError: false);
-                if (piType == null) return;
-
-                _piMouseXField = piType.GetField("MouseX", StaticAny);
-                _piMouseYField = piType.GetField("MouseY", StaticAny);
-                _piMouseInfoField = piType.GetField("MouseInfo", StaticAny);
-                _piRawMouseScaleField = piType.GetField("RawMouseScale", StaticAny);
-                _piUpdateMainMouseMethod = piType.GetMethod("UpdateMainMouse", StaticAny, null, Type.EmptyTypes, null);
-                _piCacheMouseForZoomMethod = piType.GetMethod("CacheMousePositionForZoom", StaticAny, null, Type.EmptyTypes, null);
-
-                if (_piMouseXField == null || _piMouseYField == null || _piMouseInfoField == null ||
-                    _piRawMouseScaleField == null || _piUpdateMainMouseMethod == null || _piCacheMouseForZoomMethod == null)
-                    return;
-
-                Type vecType = _piRawMouseScaleField.FieldType;
-                _vecXField = vecType.GetField("X", InstanceAny);
-                _vecYField = vecType.GetField("Y", InstanceAny);
-
-                Type mouseStateType = _piMouseInfoField.FieldType;
-                Type mouseType = mouseStateType.Assembly.GetType("Microsoft.Xna.Framework.Input.Mouse", throwOnError: false);
-                _mouseGetStateMethod = mouseType?.GetMethod("GetState", StaticAny, null, Type.EmptyTypes, null);
-
-                _mouseXProp = mouseStateType.GetProperty("X");
-                _mouseYProp = mouseStateType.GetProperty("Y");
-                _mouseScrollProp = mouseStateType.GetProperty("ScrollWheelValue");
-                _mouseLeftProp = mouseStateType.GetProperty("LeftButton");
-                _mouseMidProp = mouseStateType.GetProperty("MiddleButton");
-                _mouseRightProp = mouseStateType.GetProperty("RightButton");
-                _mouseXb1Prop = mouseStateType.GetProperty("XButton1");
-                _mouseXb2Prop = mouseStateType.GetProperty("XButton2");
-
-                foreach (ConstructorInfo ctor in mouseStateType.GetConstructors())
-                {
-                    if (ctor.GetParameters().Length == 8)
-                    {
-                        _mouseStateCtor = ctor;
-                        break;
-                    }
-                }
-
-                _mouseRefreshReady = _mouseGetStateMethod != null && _mouseStateCtor != null &&
-                                     _vecXField != null && _vecYField != null &&
-                                     _mouseXProp != null && _mouseYProp != null && _mouseScrollProp != null &&
-                                     _mouseLeftProp != null && _mouseMidProp != null && _mouseRightProp != null &&
-                                     _mouseXb1Prop != null && _mouseXb2Prop != null;
+                _refreshMouse = MouseRefreshDelegate.Build(terrariaAssembly.GetType("Terraria.GameInput.PlayerInput", throwOnError: false));
             }
             catch (Exception ex)
             {
+                _refreshMouse = null;
                 StubLogger.Warn($"Could not bind mouse refresh: {ex.Message}");
-                _mouseRefreshReady = false;
             }
         }
 
         private static void ClampUpdateAccumulator()
         {
-            if (_updateTimeAccumField == null) return;
-            try
-            {
-                object val = _updateTimeAccumField.GetValue(null);
-                if (val is double d && d > 0.017)
-                {
-                    _updateTimeAccumField.SetValue(null, 0.016666666666666666);
-                }
-            }
-            catch { }
+            if (_getUpdateTimeAccumulator != null && _setUpdateTimeAccumulator != null && _getUpdateTimeAccumulator() > 0.017)
+                _setUpdateTimeAccumulator(DefaultTargetFrameTime);
         }
 
         private static MethodInfo FindGameTimeMethod(Type type, string name, BindingFlags flags)
@@ -618,9 +547,9 @@ namespace TerrariaFpsStub
             if (_settings == null) return;
             ObserveTelemetryContext();
 
-            if (_isActiveProp != null && __instance != null)
+            if (_getIsActive != null && __instance != null)
             {
-                try { _settings.IsGameFocused = (bool)_isActiveProp.GetValue(__instance, null); } catch { }
+                try { _settings.IsGameFocused = _getIsActive(__instance); } catch { }
             }
 
             // Clamp Terraria's UpdateTimeAccumulator on focus return or graphics device recovery
@@ -644,54 +573,17 @@ namespace TerrariaFpsStub
 
             if (IsShowingSplash()) return;
 
-            if (_settings.ForceFrameSkipOff && _frameSkipModeField != null && _frameSkipOffValue != null)
+            if (_settings.ForceFrameSkipOff && _getFrameSkipMode != null && _setFrameSkipMode != null
+                && _getFrameSkipMode() != _frameSkipOffValue)
             {
-                try
-                {
-                    object cur = _frameSkipModeField.GetValue(null);
-                    if (!Equals(cur, _frameSkipOffValue))
-                        _frameSkipModeField.SetValue(null, _frameSkipOffValue);
-                }
-                catch
-                {
-                }
+                _setFrameSkipMode(_frameSkipOffValue);
             }
 
             // Refresh hardware mouse coordinates before DoUpdate runs so cursor stays responsive
             // on frames where DoUpdate returns early under FrameSkipMode.Off.
-            if (_mouseRefreshReady && GetFrameSkipModeInt() == 0)
+            if (_refreshMouse != null && GetFrameSkipModeInt() == 0)
             {
-                try
-                {
-                    object state = _mouseGetStateMethod.Invoke(null, null);
-                    object old = _piMouseInfoField.GetValue(null);
-                    object rawScale = _piRawMouseScaleField.GetValue(null);
-
-                    int sx = (int)_mouseXProp.GetValue(state, null);
-                    int sy = (int)_mouseYProp.GetValue(state, null);
-                    float rx = (float)_vecXField.GetValue(rawScale);
-                    float ry = (float)_vecYField.GetValue(rawScale);
-
-                    _piMouseXField.SetValue(null, (int)(sx * rx));
-                    _piMouseYField.SetValue(null, (int)(sy * ry));
-
-                    object merged = _mouseStateCtor.Invoke(new[]
-                    {
-                        sx, sy,
-                        _mouseScrollProp.GetValue(old, null),
-                        _mouseLeftProp.GetValue(old, null),
-                        _mouseMidProp.GetValue(old, null),
-                        _mouseRightProp.GetValue(old, null),
-                        _mouseXb1Prop.GetValue(old, null),
-                        _mouseXb2Prop.GetValue(old, null)
-                    });
-                    _piMouseInfoField.SetValue(null, merged);
-                    _piUpdateMainMouseMethod.Invoke(null, null);
-                    _piCacheMouseForZoomMethod.Invoke(null, null);
-                }
-                catch
-                {
-                }
+                try { _refreshMouse(); } catch { }
             }
         }
 
@@ -787,10 +679,7 @@ namespace TerrariaFpsStub
 
         private static void SkipLightStage()
         {
-            if (_renderCountField != null)
-            {
-                try { _renderCountField.SetValue(null, 99); } catch { }
-            }
+            _setRenderCount(99);
         }
 
         private static long PaceFrame()
@@ -993,7 +882,9 @@ namespace TerrariaFpsStub
             long now = Stopwatch.GetTimestamp();
             if (_drawStartTimestamp != 0)
             {
-                long drawTicks = now - _drawStartTimestamp;
+                // Telemetry runs after this frame is recorded, so its cost is charged to the next one.
+                long drawTicks = now - _drawStartTimestamp + _telemetryCarryTicks;
+                _telemetryCarryTicks = 0;
                 _accDrawTicks += drawTicks;
                 _accDrawSamples++;
                 _profiler?.RecordFrameDraw(drawTicks);
@@ -1007,6 +898,7 @@ namespace TerrariaFpsStub
             _renderFrameCount++;
             UpdateTelemetry();
             _lastDrawExitTimestamp = Stopwatch.GetTimestamp();
+            _telemetryCarryTicks += _lastDrawExitTimestamp - now;
             return __exception;
         }
 
@@ -1194,7 +1086,7 @@ namespace TerrariaFpsStub
             }
             try
             {
-                if (_getLightingMode == null || _isActiveProp == null)
+                if (_getLightingMode == null || _getIsActive == null)
                     throw new InvalidOperationException("Focus or lighting mode getter unavailable.");
                 _profiler.ObserveContext(_settings.IsGameFocused, _interpolation.IsInGameMenu(),
                     IsShowingSplash(), _getLightingMode(), Stopwatch.GetTimestamp()
@@ -1228,6 +1120,7 @@ namespace TerrariaFpsStub
             _accDrawTicks = _accBetweenTicks = _accPaceTicks = 0;
             _accDrawSamples = _accBetweenSamples = _accPaceSamples = 0;
             _renderFrameCount = 0;
+            _telemetryCarryTicks = 0;
             _telemetryWindowStart = now;
             _lastPeriodicDiagTimestamp = now;
         }
