@@ -100,6 +100,7 @@ namespace TerrariaFpsStub
         private static object _lightTexture;
         private static uint[] _lightPixels;
         private static int _areaX, _areaY, _lightW, _lightH;
+        private static int _lastAsyncLightSeq;
 
         // Compiled delegates
         private static GpuLightingDelegates.ReadAndPackLightMapDelegate _readAndPack;
@@ -323,6 +324,8 @@ namespace TerrariaFpsStub
             NotifyTargetsResetToCpuLit();
             _hasUploadedLightMap = false;
             _lightMapDirty = true;
+            _lastAsyncLightSeq = 0;
+            AsyncLightingHooks.Invalidate();
             try { (_lightEffect as IDisposable)?.Dispose(); } catch { }
             try { (_lightTexture as IDisposable)?.Dispose(); } catch { }
             _lightEffect = _lightTexture = _lightTexParam = _lightVecParam = null;
@@ -346,6 +349,7 @@ namespace TerrariaFpsStub
             SkippedTile2Rebuilds = 0;
             GpuWaterComposites = 0;
             GpuBackWaterComposites = 0;
+            AsyncLightingHooks.ResetStats();
         }
 
         public static void Install(Harmony harmony, Assembly terrariaAsm, RuntimeSettings settings)
@@ -474,6 +478,7 @@ namespace TerrariaFpsStub
                 }
 
                 _installed = true;
+                AsyncLightingHooks.NotifySpecialVision(0, _applySpecialVision);
                 InstallTile2GpuLighting(harmony, mainType, wslType);
                 InstallWaterGpuLighting(harmony, terrariaAsm, mainType, tdType, lightingType, wslType);
                 StubLogger.Info("GpuLight: installed GPU-side LightMap compositing + 1-quad albedo + incremental scroll-strip cache.");
@@ -676,12 +681,42 @@ namespace TerrariaFpsStub
                 {
                     _lastVisionMask = visionMask;
                     _lightMapDirty = true;
+                    AsyncLightingHooks.NotifySpecialVision(visionMask, _applySpecialVision);
+                    AsyncLightingHooks.TrySubmitCurrent();
                 }
 
                 int tw = 0, th = 0;
                 bool texHealthy = _lightTexture != null && _checkTexHealth(_lightTexture, out tw, out th) && tw > 0 && th > 0;
                 if (_lightMapDirty || !_hasUploadedLightMap || !texHealthy)
                 {
+                    if (AsyncLightingHooks.IsActive)
+                    {
+                        int seq = (!texHealthy || !_hasUploadedLightMap) ? 0 : _lastAsyncLightSeq;
+                        if (AsyncLightingHooks.TryGetPackedLightMap(ref seq, out uint[] asyncPixels, out int aax, out int aay, out int alw, out int alh))
+                        {
+                            if (!texHealthy || tw != alw || th != alh)
+                            {
+                                try { (_lightTexture as IDisposable)?.Dispose(); } catch { }
+                                _lightTexture = _createTexture(alw, alh);
+                                if (_lightTexture == null) return false;
+                            }
+
+                            _uploadTexture(_lightTexture, asyncPixels, alw * alh);
+                            _areaX = aax;
+                            _areaY = aay;
+                            _lightW = alw;
+                            _lightH = alh;
+                            _lastAsyncLightSeq = seq;
+                            _lightMapDirty = false;
+                            _hasUploadedLightMap = true;
+                            LightUploads++;
+                            return true;
+                        }
+
+                        if (_hasUploadedLightMap && texHealthy)
+                            return true;
+                    }
+
                     if (!_readAndPack(ref _lightPixels, out int ax, out int ay, out int lw, out int lh))
                         return _hasUploadedLightMap && texHealthy;
 

@@ -42,6 +42,12 @@
     <Compile Include="..\..\TerrariaFpsStub\DustCachePolicy.cs" Link="Stub\DustCachePolicy.cs" />
     <Compile Include="..\..\TerrariaFpsStub\TextLayoutCache.cs" Link="Stub\TextLayoutCache.cs" />
     <Compile Include="..\..\TerrariaFpsStub\GpuLightingMath.cs" Link="Stub\GpuLightingMath.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\AsyncLightPackWorker.cs" Link="Stub\AsyncLightPackWorker.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\ChunkGeometryWorker.cs" Link="Stub\ChunkGeometryWorker.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\AsyncLiquidPrepWorker.cs" Link="Stub\AsyncLiquidPrepWorker.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\AsyncMinimapWorker.cs" Link="Stub\AsyncMinimapWorker.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\AsyncIoWriter.cs" Link="Stub\AsyncIoWriter.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\WorkerThreadBudget.cs" Link="Stub\WorkerThreadBudget.cs" />
     <Compile Include="..\..\TerrariaFpsStub\GcLatencyController.cs" Link="Stub\GcLatencyController.cs" />
     <Compile Include="..\..\TerrariaFpsStub\FrameProfiler.cs" Link="Stub\FrameProfiler.cs" />
     <Compile Include="..\..\TerrariaFpsStub\GroupedDrawHooks.cs" Link="Stub\GroupedDrawHooks.cs" />

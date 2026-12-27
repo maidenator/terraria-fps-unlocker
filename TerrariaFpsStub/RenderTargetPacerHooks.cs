@@ -389,7 +389,9 @@ namespace TerrariaFpsStub
                     DropBuffers(_backWaterSliceState, _getBackWaterTarget());
                     GraphicsDeviceHooks.ClearWorldTextures();
                     GpuLightingHooks.InvalidateGraphics();
+                    ChunkGeometryHooks.InvalidateAll();
                     WaterOptimizationHooks.Reset();
+                    AsyncLiquidPrepHooks.Reset();
                     DustBatchCacheHooks.Reset(disposeGpu: true);
                     PostDrawTilesCacheHooks.Reset(disposeGpu: true);
                     GpuSpriteVertexCache.DisposeShared();

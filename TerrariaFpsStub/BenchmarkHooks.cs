@@ -565,6 +565,31 @@ namespace TerrariaFpsStub
                 {
                     StubLogger.Info($"Bench.GpuLight: {GpuLightingHooks.GetDiagnosticState()} lightUploads={GpuLightingHooks.LightUploads} tileComposites={GpuLightingHooks.GpuTileComposites} wallComposites={GpuLightingHooks.GpuWallComposites} tile2Composites={GpuLightingHooks.GpuTile2Composites} waterComposites={GpuLightingHooks.GpuWaterComposites} backWaterComposites={GpuLightingHooks.GpuBackWaterComposites} scrollTiles={GpuLightingHooks.ScrollTileUpdates} scrollWalls={GpuLightingHooks.ScrollWallUpdates} skipTiles={GpuLightingHooks.SkippedTileRebuilds} skipWalls={GpuLightingHooks.SkippedWallRebuilds} skipTile2={GpuLightingHooks.SkippedTile2Rebuilds} fullTiles={GpuLightingHooks.FullAlbedoTileRebuilds}(dirty={GpuLightingHooks.FullTileDirty},per={GpuLightingHooks.FullTilePeriodic},plan={GpuLightingHooks.FullTilePlan}) fullWalls={GpuLightingHooks.FullAlbedoWallRebuilds}");
                 }
+                if (AsyncLightingHooks.Installed)
+                {
+                    StubLogger.Info($"Bench.AsyncLight: {AsyncLightingHooks.GetDiagnosticState()}");
+                }
+                if (AsyncLiquidPrepHooks.Installed)
+                {
+                    StubLogger.Info($"Bench.AsyncLiquid: {AsyncLiquidPrepHooks.DescribeStats()}");
+                }
+                if (AsyncMinimapHooks.Installed)
+                {
+                    StubLogger.Info($"Bench.AsyncMinimap: {AsyncMinimapHooks.FormatDiagnostics()}");
+                }
+                if (ChunkGeometryHooks.Installed)
+                {
+                    StubLogger.Info($"Bench.ChunkGeom: {ChunkGeometryHooks.GetDiagnosticSummary()}");
+                }
+                if (WorkerThreadBudgetHooks.Installed)
+                {
+                    StubLogger.Info($"Bench.ThreadBudget: maxFastParallel={WorkerThreadBudgetHooks.MaxFastParallelThreads} bgWorkers={WorkerThreadBudgetHooks.RecommendedBackgroundWorkers} forceInline={WorkerThreadBudgetHooks.ForceCallingThread} calls={WorkerThreadBudgetHooks.FastParallelCalls} inline={WorkerThreadBudgetHooks.InlineCalls} capped={WorkerThreadBudgetHooks.CappedParallelCalls}");
+                }
+                if (AsyncIoWriter.IsSharedInitialized)
+                {
+                    var io = AsyncIoWriter.Shared;
+                    StubLogger.Info($"Bench.AsyncIo: enqueued={io.EnqueuedRecords} written={io.WrittenRecords} dropped={io.DroppedRecords} errors={io.WriteErrors} batches={io.FlushBatches}");
+                }
 
                 if (_captureHasPos)
                 {

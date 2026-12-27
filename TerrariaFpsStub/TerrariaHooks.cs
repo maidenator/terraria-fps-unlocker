@@ -335,6 +335,10 @@ namespace TerrariaFpsStub
                     StubLogger.Warn("Game.EndDraw() not found; falling back to PreDraw pacing.");
                 }
 
+                if (!_settings.VanillaBaseline)
+                {
+                    WorkerThreadBudgetHooks.Install(_harmony, _terrariaAssembly, _settings.DxvkActive);
+                }
                 if (!_settings.VanillaBaseline && (_settings.EnableRtStagger || _settings.EnableGpuLighting))
                 {
                     RenderTargetPacerHooks.Install(_harmony, _terrariaAssembly, _settings);
@@ -345,6 +349,7 @@ namespace TerrariaFpsStub
                 {
                     GpuLightingHooks.Install(_harmony, _terrariaAssembly, _settings);
                     if (!GpuLightingHooks.Installed) warnings.Add("GPU lighting unavailable");
+                    else AsyncLightingHooks.Install(_harmony, _terrariaAssembly);
                 }
                 if (!_settings.VanillaBaseline)
                 {
@@ -370,6 +375,10 @@ namespace TerrariaFpsStub
                     {
                         WaterOptimizationHooks.Install(_harmony, _terrariaAssembly);
                     }
+                    // Note: ChunkGeometryHooks (#19), AsyncLiquidPrepHooks (#20), and AsyncMinimapHooks (#21)
+                    // are kept as tested foundations and intentionally not auto-installed until their
+                    // render-side consumers / pre-submit pipelines are wired (benchmarking showed pure
+                    // overhead without active consumers).
                     ScreenPassOptimizationHooks.Install(_harmony, _terrariaAssembly);
                 }
                 if (_settings.Bench != null && _settings.Bench.Enabled)
@@ -397,6 +406,12 @@ namespace TerrariaFpsStub
 
         public static void Uninstall()
         {
+            try { WorkerThreadBudgetHooks.Shutdown(); } catch { }
+            try { AsyncLightingHooks.Shutdown(); } catch { }
+            try { ChunkGeometryHooks.Shutdown(); } catch { }
+            try { AsyncLiquidPrepHooks.Shutdown(); } catch { }
+            try { AsyncMinimapHooks.Shutdown(); } catch { }
+
             try
             {
                 _harmony?.UnpatchAll("com.terrariafpsunlocker.hooks");
@@ -902,6 +917,12 @@ namespace TerrariaFpsStub
             if (inMenu != _lastMenuState)
             {
                 _lastMenuState = inMenu;
+                if (inMenu)
+                {
+                    AsyncMinimapHooks.Reset();
+                    AsyncLiquidPrepHooks.Reset();
+                    ChunkGeometryHooks.InvalidateAll();
+                }
                 StubLogger.Info($"Menu state changed: gameMenu={inMenu} (targetFps={_settings.GetEffectiveTargetFps()}, lightingMode={ReadLightingMode()}).");
             }
             _settings.IsInGameMenu = inMenu;
@@ -910,6 +931,19 @@ namespace TerrariaFpsStub
             if (!_settings.VanillaBaseline)
             {
                 _gcLatency.Update(inWorld: !inMenu, isFocused: _settings.IsGameFocused, inSplash: false);
+                var rec = GraphicsDeviceHooks.Recovery;
+                bool isRecovering = rec.Resetting || rec.Stale || rec.Rebuilding || rec.Validating;
+                if (WorkerThreadBudgetHooks.Installed)
+                {
+                    WorkerThreadBudgetHooks.UpdateRenderThreadPriority(
+                        isFocused: _settings.IsGameFocused,
+                        inMenu: inMenu,
+                        isRecovering: isRecovering);
+                }
+                if (!inMenu && AsyncMinimapHooks.Installed)
+                {
+                    AsyncMinimapHooks.DrainOnFrame();
+                }
             }
 
             if (curMode != 0 || inMenu) return;
