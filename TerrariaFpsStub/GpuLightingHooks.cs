@@ -62,9 +62,9 @@ namespace TerrariaFpsStub
 
         // Dirty flags + cached world-tile bounds of tileTarget / wallTarget / tile2Target for spatial dirty filtering
         private static volatile bool _lightMapDirty = true;
-        private static volatile bool _tilesDirty = true;
-        private static volatile bool _wallsDirty = true;
-        private static volatile bool _tile2Dirty = true;
+        internal static readonly LayerDirtyFlag TileDirty = new LayerDirtyFlag();
+        internal static readonly LayerDirtyFlag WallDirty = new LayerDirtyFlag();
+        internal static readonly LayerDirtyFlag Tile2Dirty = new LayerDirtyFlag();
         // Paint can become ready between slices. A commit of the older job must not
         // clear that notification; consume it only when planning the next redraw.
         private static volatile bool _tilePaintPending, _wallPaintPending;
@@ -193,7 +193,6 @@ namespace TerrariaFpsStub
             PostDrawTilesCacheHooks.Invalidate();
             if (isAlbedo)
             {
-                _tilesDirty = false;
                 if (resetPeriodicCounter) _tileCleanCycles = 0;
                 CacheLayerBounds(false);
                 if (!resetPeriodicCounter && _pruneTileEntityCaches != null && _hasTileBounds)
@@ -211,7 +210,6 @@ namespace TerrariaFpsStub
             _wallTargetIsAlbedo = isAlbedo;
             if (isAlbedo)
             {
-                _wallsDirty = false;
                 if (resetPeriodicCounter) _wallCleanCycles = 0;
                 CacheLayerBounds(true);
             }
@@ -222,16 +220,47 @@ namespace TerrariaFpsStub
             }
         }
 
+        internal static void MarkAllLayersDirty()
+        {
+            TileDirty.Mark();
+            WallDirty.Mark();
+            Tile2Dirty.Mark();
+        }
+
+        /// <summary>
+        /// Widens the dirty filter to cover the area a sliced redraw is about to draw. Until it commits,
+        /// the cached bounds describe the old target and would drop edits in the newly scrolled-in area.
+        /// </summary>
+        public static void NotifyRedrawStarting(bool isWall, object wsl)
+        {
+            if (!(isWall ? _hasWallBounds : _hasTileBounds)) return; // Unfiltered: every edit counts.
+            object rt = RenderTargetPacerHooks.GetWslTargetForGpuLight(wsl);
+            if (rt == null || !_readWslBounds(wsl, out int tw, out int th, out _, out _))
+            {
+                if (isWall) _hasWallBounds = false; else _hasTileBounds = false;
+                return;
+            }
+            _readCamOrigin(rt, out _, out _, out float px, out float py, out _, out _);
+            GpuLightingMath.TargetTileBounds(px, py, tw, th, out int minX, out int maxX, out int minY, out int maxY);
+            if (isWall)
+            {
+                _wallMinX = Math.Min(_wallMinX, minX); _wallMaxX = Math.Max(_wallMaxX, maxX);
+                _wallMinY = Math.Min(_wallMinY, minY); _wallMaxY = Math.Max(_wallMaxY, maxY);
+            }
+            else
+            {
+                _tileMinX = Math.Min(_tileMinX, minX); _tileMaxX = Math.Max(_tileMaxX, maxX);
+                _tileMinY = Math.Min(_tileMinY, minY); _tileMaxY = Math.Max(_tileMaxY, maxY);
+            }
+        }
+
         private static void CacheLayerBounds(bool isWall)
         {
             if (_readWslBounds == null) return;
             object wsl = isWall ? _getWallTarget?.Invoke() : _getTileTarget?.Invoke();
             if (wsl == null || !_readWslBounds(wsl, out int tw, out int th, out float px, out float py))
                 return;
-            int minX = (int)Math.Floor(px / 16.0) - 4;
-            int maxX = (int)Math.Ceiling((px + tw) / 16.0) + 4;
-            int minY = (int)Math.Floor(py / 16.0) - 4;
-            int maxY = (int)Math.Ceiling((py + th) / 16.0) + 4;
+            GpuLightingMath.TargetTileBounds(px, py, tw, th, out int minX, out int maxX, out int minY, out int maxY);
             if (isWall)
             {
                 _wallMinX = minX; _wallMaxX = maxX; _wallMinY = minY; _wallMaxY = maxY;
@@ -248,7 +277,7 @@ namespace TerrariaFpsStub
             }
         }
 
-        public static bool IsTile2Dirty => _tile2Dirty || _tilePaintPending;
+        public static bool IsTile2Dirty => Tile2Dirty.IsDirty || _tilePaintPending;
 
         public static void NotifyTile2TargetUpdated(bool isAlbedo)
         {
@@ -256,7 +285,6 @@ namespace TerrariaFpsStub
             PostDrawTilesCacheHooks.Invalidate();
             if (isAlbedo)
             {
-                _tile2Dirty = false;
                 _tile2CleanCycles = 0;
                 object wsl = _getTile2Target?.Invoke();
                 if (wsl != null && _readWslBounds != null && _readWslBounds(wsl, out _, out _, out float px, out float py))
@@ -274,7 +302,7 @@ namespace TerrariaFpsStub
 
         public static bool ShouldSkipTile2Rebuild(object wsl)
         {
-            if (!_tile2TargetIsAlbedo || !_tile2GpuLightReady || _tile2Dirty || _tilePaintPending)
+            if (!_tile2TargetIsAlbedo || !_tile2GpuLightReady || Tile2Dirty.IsDirty || _tilePaintPending)
                 return false;
             if (++_tile2CleanCycles >= WallPeriodicRefreshCycles)
                 return false;
@@ -306,9 +334,7 @@ namespace TerrariaFpsStub
             _tile2TargetIsAlbedo = false;
             _waterTargetIsAlbedo = false;
             _backWaterTargetIsAlbedo = false;
-            _tilesDirty = true;
-            _wallsDirty = true;
-            _tile2Dirty = true;
+            MarkAllLayersDirty();
             _hasTileBounds = false;
             _hasWallBounds = false;
             _tileTargetHasAnimatedTile = false;
@@ -616,7 +642,7 @@ namespace TerrariaFpsStub
         private static void TilePaintReady()
         {
             _tilePaintPending = true;
-            _tile2Dirty = true;
+            Tile2Dirty.Mark();
         }
         private static void WallPaintReady() => _wallPaintPending = true;
 
@@ -638,25 +664,25 @@ namespace TerrariaFpsStub
                 return;
             if (_isSolidLayerTile != null && !_isSolidLayerTile(i, j))
             {
-                _tile2Dirty = true;
+                Tile2Dirty.Mark();
                 return;
             }
-            _tilesDirty = true;
+            TileDirty.Mark();
         }
 
         private static void MarkTilesAnyPostfix(int i, int j)
         {
             if (!_hasTileBounds || (i >= _tileMinX && i <= _tileMaxX && j >= _tileMinY && j <= _tileMaxY))
             {
-                _tilesDirty = true;
-                _tile2Dirty = true;
+                TileDirty.Mark();
+                Tile2Dirty.Mark();
             }
         }
 
         private static void MarkWallsDirtyPostfix(int i, int j)
         {
             if (!_hasWallBounds || (i >= _wallMinX && i <= _wallMaxX && j >= _wallMinY && j <= _wallMaxY))
-                _wallsDirty = true;
+                WallDirty.Mark();
         }
 
         private static bool EnsureShaderAndLightMap()
@@ -877,14 +903,14 @@ namespace TerrariaFpsStub
             if (isWall && _wallPaintPending)
             {
                 _wallPaintPending = false;
-                _wallsDirty = true;
+                WallDirty.Mark();
             }
             else if (!isWall && _tilePaintPending)
             {
                 _tilePaintPending = false;
-                _tilesDirty = true;
+                TileDirty.Mark();
             }
-            bool isDirty = isWall ? _wallsDirty : _tilesDirty;
+            bool isDirty = isWall ? WallDirty.IsDirty : TileDirty.IsDirty;
             bool hasAnimated = isWall ? _wallTargetHasAnimatedWall : _tileTargetHasAnimatedTile;
             if (!isAlbedo || isDirty)
             {

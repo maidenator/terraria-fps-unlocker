@@ -35,6 +35,17 @@ namespace TerrariaFpsStub
             offsetY = (targetPosY * (1f / 16f) - areaY) * invH;
         }
 
+        /// <summary>World tiles a target can show, padded for sprites that overhang their tile.</summary>
+        public static void TargetTileBounds(
+            float posX, float posY, int width, int height,
+            out int minX, out int maxX, out int minY, out int maxY)
+        {
+            minX = (int)Math.Floor(posX / 16.0) - 4;
+            maxX = (int)Math.Ceiling((posX + width) / 16.0) + 4;
+            minY = (int)Math.Floor(posY / 16.0) - 4;
+            maxY = (int)Math.Ceiling((posY + height) / 16.0) + 4;
+        }
+
         public const int VisionSpelunker = 1;
         public const int VisionDangerSense = 2;
         public const int VisionBiomeSight = 4;
