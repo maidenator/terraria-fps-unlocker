@@ -22,6 +22,9 @@ namespace TerrariaFpsStub
         [DllImport("user32.dll")]
         private static extern bool IsWindow(IntPtr hWnd);
 
+        // Log and profiler queues are per AppDomain, so exiting has to flush the game domain's as well.
+        private static StubBootstrap _bootstrap;
+
         [STAThread]
         public static int Main(string[] args)
         {
@@ -67,6 +70,8 @@ namespace TerrariaFpsStub
                     stubPath,
                     typeof(StubBootstrap).FullName);
 
+                _bootstrap = bootstrap;
+
                 bootstrap.Initialize(
                     options.GamePath,
                     stubDir,
@@ -91,7 +96,6 @@ namespace TerrariaFpsStub
                 // alive after the game window closes (Steam then keeps showing the game as running).
                 // Ending the host process reclaims the domain, patches, pipe and timer state cleanly.
                 StubLogger.Info($"Terraria exited (exit code {exitCode}); terminating runtime host.");
-                try { bootstrap.FlushAsyncIo(500); } catch { }
                 TerminateSelf(exitCode);
                 return exitCode;
             }
@@ -148,6 +152,7 @@ namespace TerrariaFpsStub
         internal static void TerminateSelf(int exitCode)
         {
             // Flush queued log/profiler disk writes before hard process termination.
+            try { _bootstrap?.FlushAsyncIo(500); } catch { }
             try { AsyncIoWriter.ShutdownShared(500); } catch { }
 
             // Managed shutdown can stall while disposing XNA/WinForms/Steamworks resources.
@@ -267,7 +272,10 @@ namespace TerrariaFpsStub
             AppDomain.CurrentDomain.UnhandledException += (s, e) =>
             {
                 StubLogger.Error("AppDomain UnhandledException", e.ExceptionObject as Exception);
+                StubLogger.Flush(); // The process is about to die with its background writer.
             };
+
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => StubLogger.Flush();
 
             // Load Terraria.exe into the default Load context so ExecuteAssembly reuses this exact assembly instance
             try
