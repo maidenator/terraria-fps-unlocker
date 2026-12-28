@@ -22,6 +22,9 @@ namespace TerrariaFpsStub
         [DllImport("user32.dll")]
         private static extern bool IsWindow(IntPtr hWnd);
 
+        // Log and profiler queues are per AppDomain, so exiting has to flush the game domain's as well.
+        private static StubBootstrap _bootstrap;
+
         [STAThread]
         public static int Main(string[] args)
         {
@@ -39,7 +42,7 @@ namespace TerrariaFpsStub
                 string gameDir = Path.GetDirectoryName(options.GamePath);
                 string stubPath = Assembly.GetExecutingAssembly().Location;
                 string stubDir = Path.GetDirectoryName(stubPath);
-                PreloadLocalD3d9IfPresent(stubDir);
+                bool dxvkLoaded = PreloadLocalD3d9IfPresent(stubDir);
                 StubLogger.Info($"Runtime identity: path='{stubPath}' mvid={FrameProfiler.RuntimeBuildId} profilerSchema={FrameProfiler.CsvSchemaVersion} profilerColumns={FrameProfiler.CsvHeader.Split(',').Length}.");
 
                 StubLogger.Info($"TerrariaFpsStub v{GetHostVersion()} hosting Terraria non-destructively from '{options.GamePath}' (pipe='{options.PipeName}', targetFps={options.TargetFps}).");
@@ -62,9 +65,12 @@ namespace TerrariaFpsStub
                 StartExitWatchdog();
 
                 AppDomain terrariaDomain = AppDomain.CreateDomain("TerrariaHostDomain", null, domainSetup);
+                terrariaDomain.SetData("TerrariaFpsStub.DxvkActive", dxvkLoaded);
                 var bootstrap = (StubBootstrap)terrariaDomain.CreateInstanceFromAndUnwrap(
                     stubPath,
                     typeof(StubBootstrap).FullName);
+
+                _bootstrap = bootstrap;
 
                 bootstrap.Initialize(
                     options.GamePath,
@@ -101,25 +107,27 @@ namespace TerrariaFpsStub
             }
         }
 
-        private static void PreloadLocalD3d9IfPresent(string stubDir)
+        private static bool PreloadLocalD3d9IfPresent(string stubDir)
         {
-            if (string.IsNullOrEmpty(stubDir)) return;
+            if (string.IsNullOrEmpty(stubDir)) return false;
             string localD3d9 = Path.Combine(stubDir, "d3d9.dll");
             if (!File.Exists(localD3d9))
             {
                 StubLogger.Info("DXVK: no staged DLL; using system D3D9.");
-                return;
+                return false;
             }
 
             IntPtr handle = LoadLibrary(localD3d9);
             if (handle != IntPtr.Zero)
             {
                 StubLogger.Info($"DXVK: pre-loaded '{localD3d9}' (0x{handle.ToInt64():X}).");
+                return true;
             }
             else
             {
                 int err = Marshal.GetLastWin32Error();
                 StubLogger.Warn($"DXVK: failed to pre-load '{localD3d9}' (Win32 error {err}); falling back to system d3d9.dll.");
+                return false;
             }
         }
 
@@ -143,6 +151,10 @@ namespace TerrariaFpsStub
 
         internal static void TerminateSelf(int exitCode)
         {
+            // Flush queued log/profiler disk writes before hard process termination.
+            try { _bootstrap?.FlushAsyncIo(500); } catch { }
+            try { AsyncIoWriter.ShutdownShared(500); } catch { }
+
             // Managed shutdown can stall while disposing XNA/WinForms/Steamworks resources.
             // TerminateProcess is immediate; Environment.Exit is only a fallback if it fails.
             try
@@ -260,7 +272,10 @@ namespace TerrariaFpsStub
             AppDomain.CurrentDomain.UnhandledException += (s, e) =>
             {
                 StubLogger.Error("AppDomain UnhandledException", e.ExceptionObject as Exception);
+                StubLogger.Flush(); // The process is about to die with its background writer.
             };
+
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => StubLogger.Flush();
 
             // Load Terraria.exe into the default Load context so ExecuteAssembly reuses this exact assembly instance
             try
@@ -299,6 +314,7 @@ namespace TerrariaFpsStub
                 EnableEntityOpt = !vanillaBaseline && (parsedRaw == null || parsedRaw.EnableEntityOpt),
                 EnableTextCache = !vanillaBaseline && (parsedRaw == null || parsedRaw.EnableTextCache),
                 VanillaBaseline = vanillaBaseline,
+                DxvkActive = Equals(AppDomain.CurrentDomain.GetData("TerrariaFpsStub.DxvkActive"), true),
                 Bench = parsedRaw != null ? parsedRaw.Bench : null
             };
 
@@ -339,6 +355,12 @@ namespace TerrariaFpsStub
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        public void FlushAsyncIo(int timeoutMs = 500)
+        {
+            try { AsyncIoWriter.ShutdownShared(timeoutMs); } catch { }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public void Shutdown()
         {
             try
@@ -352,6 +374,14 @@ namespace TerrariaFpsStub
             try
             {
                 _ipcClient?.Dispose();
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                AsyncIoWriter.ShutdownShared(200);
             }
             catch
             {

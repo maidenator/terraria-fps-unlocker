@@ -726,16 +726,20 @@ namespace TerrariaFpsStub
     {
         private readonly string _path;
         private readonly object _sync = new object();
+        private readonly AsyncIoWriter _writer;
         private bool _headerWritten;
         private readonly string _header;
 
-        public ProfilerCsvWriter(string path, string header = null)
+        public ProfilerCsvWriter(string path, string header = null, AsyncIoWriter writer = null)
         {
             _path = path;
             _header = header ?? FrameProfiler.CsvHeader;
+            _writer = writer ?? AsyncIoWriter.Shared;
         }
 
         public string FilePath => _path;
+
+        public bool Flush(int timeoutMs = 500) => _writer.Flush(timeoutMs);
 
         public void WriteRow(string csvRow)
         {
@@ -745,33 +749,22 @@ namespace TerrariaFpsStub
             {
                 try
                 {
-                    string dir = Path.GetDirectoryName(_path);
-                    if (!string.IsNullOrEmpty(dir))
-                    {
-                        Directory.CreateDirectory(dir);
-                    }
-
                     if (!_headerWritten)
                     {
-                        File.WriteAllText(
-                            _path,
-                            _header + Environment.NewLine + (csvRow.Length > 0 ? csvRow + Environment.NewLine : string.Empty),
-                            new UTF8Encoding(false));
+                        string content = _header + Environment.NewLine
+                            + (csvRow.Length > 0 ? csvRow + Environment.NewLine : string.Empty);
+                        _writer.TryEnqueueWriteAll(_path, content);
                         _headerWritten = true;
                         return;
                     }
 
                     if (csvRow.Length == 0) return;
 
-                    using (var stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
-                    using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
-                    {
-                        writer.WriteLine(csvRow);
-                    }
+                    _writer.TryEnqueueAppend(_path, csvRow + Environment.NewLine, _header);
                 }
                 catch
                 {
-                    // Never interrupt the game loop if profiler.csv is locked (e.g., open in Excel).
+                    // Never interrupt the game loop if profiler.csv enqueue fails.
                 }
             }
         }

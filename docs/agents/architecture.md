@@ -15,7 +15,7 @@ Non-destructive Windows FPS unlocker, high-refresh interpolation engine, and per
   - `Program.cs` — child `AppDomain` bootstrap, `AssemblyResolve` (stub dir → game dir → embedded resources inside `Terraria.exe`), exit watchdog, `TerminateProcess` shutdown.
   - `TerrariaHooks.cs` — Harmony hooks on `Game.BeginRun`, `Main.Update`, `Main.DoDraw` (pacing, interpolation, 15 Hz Color lighting transpiler, high-FPS mouse refresh).
   - `InterpolationEngine.cs` — compiled IL delegates (`DynamicMethod`) for zero-reflection tick sampling, interpolation, weapon swing, camera pan, mount-transition snapping, and guarded `PostDraw` restore.
-  - `FramePacer.cs` — hybrid `Sleep` + `SpinWait` pacer with `winmm` 1 ms timer resolution.
+  - `FramePacer.cs` & `HighResolutionTimer.cs` — high-resolution waitable timer plus a short spin; falls back to `Sleep` + `SpinWait` with `winmm` 1 ms timer resolution on older Windows.
   - `FrameProfiler.cs` & `FrameProfilerHooks.cs` — opt-in, zero-per-frame-allocation pass profiler with rolling percentiles (`p95`/`p99`) and CSV export (`%LocalAppData%\TerrariaFpsUnlocker\profiler.csv`).
   - `RuntimeSettings.cs` — thread-safe volatile settings/telemetry + cross-AppDomain `StubLogger` (`%LocalAppData%\TerrariaFpsUnlocker\stub.log`).
   - `IpcClient.cs` — client for named pipe `terraria_fps_unlocker`.

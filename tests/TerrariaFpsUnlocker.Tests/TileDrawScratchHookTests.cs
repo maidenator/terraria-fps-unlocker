@@ -92,9 +92,10 @@ namespace TerrariaFpsUnlocker.Tests
             try
             {
                 for (int i = 0; i < 128; i++) game.DrawTiles(true, true, -1);
-                long before = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 4096; i++) game.DrawTiles(true, true, -1);
-                Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+                AllocationTestHelper.AssertZeroAllocations(() =>
+                {
+                    for (int i = 0; i < 4096; i++) game.DrawTiles(true, true, -1);
+                });
             }
             finally { SolidTileSampler.LeaveSolid(); }
             TileDrawScratchHooks.Refresh(harmony, typeof(Terraria.Main).Assembly, settings, true, 2, false);

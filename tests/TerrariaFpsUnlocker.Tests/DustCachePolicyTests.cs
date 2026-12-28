@@ -43,4 +43,10 @@ public class DustCachePolicyTests
         Assert.False(DustCachePolicy.CanReplay(
             true, true, 100u, 100u, 2560, 1440, 2560, 1440, 1, 1, 1000f, 500f, 1000f, 500f));
     }
+
+    [Fact]
+    public void MaxCachedSprites_StaysAddressableBySigned16BitIndices()
+    {
+        Assert.InRange(DustCachePolicy.MaxCachedSprites * 4 - 1, 0, short.MaxValue);
+    }
 }

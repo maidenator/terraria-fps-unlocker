@@ -41,7 +41,7 @@ namespace TerrariaFpsStub
         private static int _preparedGeneration;
         private static bool _guardInstalled, _rendered, _monitorWarning;
         internal static bool AbortFrame { get; private set; }
-        internal static bool BatchOpen => _batchOpen();
+        internal static bool BatchOpen => _batchOpen != null && _batchOpen();
         internal static bool Ready => !Recovery.Resetting && _ready();
 
         // Paint can run without an intervening Update. Read Game.IsActive live rather

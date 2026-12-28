@@ -82,3 +82,27 @@ Build on the existing Color-mode GPU lighting for solid tiles and walls, cached 
 
 17. **Evaluate hybrid lighting propagation**
     - If profiling shows propagation or blur spikes, compare CPU optimization with alternating pixel-shader passes. Preserve CPU lighting queries without synchronous GPU readbacks. XNA/D3D9 does not expose compute shaders, even under DXVK.
+
+### Safe Multi-Threading Opportunities (Off-Thread CPU Prep & I/O)
+
+XNA 4.0 / Direct3D 9 `GraphicsDevice` calls must remain strictly on the main thread, and `Main.DoUpdateInWorld` mutates unsynchronized shared globals (`Main.tile`, `Main.npc`, `Main.projectile`, `Main.dust`, `Main.rand`), so core simulation ticks and D3D9 draw calls cannot be parallelized directly. Safe multi-threading focuses on **pure-CPU data preparation and I/O** using persistent worker threads, pre-allocated double buffers (zero per-frame allocations), and atomic swaps—keeping x86 memory bounded under the 4 GB `LARGEADDRESSAWARE` ceiling.
+
+18. **Async Double-Buffered Lighting Worker & LightMap Packing**
+    - Extends goal 1 and GPU lighting: copy the small visible tile window (~140×90 cells) and active light sources into a flat pre-allocated `struct[]` snapshot on the main thread, run `TileLightScanner` + `LightMap.Blur` + RGBA `uint[]` texture packing on a dedicated background worker, and atomically swap the completed buffer onto the main thread for fast ~50 KB `Texture2D` upload without main-thread stalls. Also applicable to Retro / Trippy (`LegacyLighting`).
+
+19. **Off-Thread Dirty-Chunk Vertex & Geometry Building**
+    - Pairs with goals 7, 8, and 16: snapshot dirty 16×16 / 32×32 tile, wall, background, or liquid chunks into flat buffers on the main thread, build material-sorted managed vertex arrays (`VertexPositionColorTexture[]`) on 1–2 worker threads, and upload completed chunks via `DynamicVertexBuffer.SetData` on the main thread within a per-frame budget.
+
+20. **Off-Thread `LiquidRenderer.PrepareDraw` Computation**
+    - Pairs with `WaterOptimizationHooks`: snapshot the tight liquid bounding box into a scratch grid on the main thread, run the pure-CPU 5-pass liquid preparation into a double-buffered `_drawCache` on a worker thread, and swap onto the main thread before `DrawNormalLiquids` / `DrawShimmer`.
+
+21. **Asynchronous Minimap Color Preparation (`Main.Map` / `MapRenderer`)**
+    - Queue newly revealed or dirty minimap coordinates into a lock-free ring buffer, compute packed map `Color[]` / `uint[]` regions off-thread, and only issue small dirty-rect `Texture2D.SetData` uploads on the main thread to eliminate fast-exploration hitches.
+
+22. **Off-Thread Logging, Profiler CSV, and Benchmark Disk I/O**
+    - Drain `StubLogger`, `ProfilerCsvWriter` (`profiler.csv` / `profiler-slow.csv`), and benchmark writes through a pre-allocated single-producer/single-consumer ring buffer on a low-priority background writer thread (flushed before `TerminateSelf`), preventing synchronous disk/AV flush spikes from hitting frame pacing or skewing measurements.
+
+23. **Worker Thread Budget & Contention Tuning**
+    - Prevent Terraria's internal `FastParallel` workers (and DXVK's Vulkan submission threads, when enabled) from oversubscribing cores and preempting the main render thread on 4–6 core CPUs by capping background worker concurrency (e.g., `ProcessorCount - 2`) and keeping the main thread prioritized.
+
+*Explicit non-goals for multi-threading (poor ROI or unsafe):* `InterpolationEngine` (~0.2–0.3 ms/frame—sync overhead exceeds savings), `UpdateNPC` / `UpdateProjectile` / `UpdateDust` (unsynchronized global state & sequential order dependencies), and a full 2-thread `Update` / `Draw` split (shared mutable entity/tile arrays).

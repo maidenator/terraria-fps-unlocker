@@ -90,49 +90,21 @@ namespace TerrariaFpsStub
             Write("ERROR", full);
         }
 
+        public static bool Flush(int timeoutMs = 500) => AsyncIoWriter.FlushShared(timeoutMs);
+
         private static void Write(string level, string message)
         {
             string path = _logPath;
             if (string.IsNullOrEmpty(path)) return;
 
             string line = $"[{DateTime.Now:HH:mm:ss.fff}] [{level}] {message}{Environment.NewLine}";
-            lock (Sync)
+            try
             {
-                try
-                {
-                    using (var mutex = new Mutex(false, LogMutexName))
-                    {
-                        bool acquired = false;
-                        try
-                        {
-                            try
-                            {
-                                acquired = mutex.WaitOne(1000);
-                            }
-                            catch (AbandonedMutexException)
-                            {
-                                acquired = true;
-                            }
-
-                            using (var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
-                            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
-                            {
-                                writer.Write(line);
-                            }
-                        }
-                        finally
-                        {
-                            if (acquired)
-                            {
-                                try { mutex.ReleaseMutex(); } catch { }
-                            }
-                        }
-                    }
-                }
-                catch
-                {
-                    // Ignore logging failures so the game is never interrupted.
-                }
+                AsyncIoWriter.Shared.TryEnqueueAppend(path, line);
+            }
+            catch
+            {
+                // Ignore logging failures so the game is never interrupted.
             }
         }
     }
@@ -160,6 +132,7 @@ namespace TerrariaFpsStub
         public volatile bool EnableEntityOpt = true;
         public volatile bool EnableTextCache = true;
         public bool VanillaBaseline = false; // Launch only: disables all perf opts (lighting cadence, GC latency, RT stagger/slice, GPU light, scratch/9-slice).
+        public bool DxvkActive = false; // Launch only: true when local d3d9.dll (DXVK) was preloaded.
         public BenchLaunchOptions Bench = null; // Launch only, null during normal play.
 
         // Live runtime telemetry updated by the game loop

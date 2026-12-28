@@ -30,10 +30,12 @@ public class SolidTileSamplerTests
         try
         {
             for (int i = 0; i < 1024; i++) { SolidTileSampler.BeginTile(); Assert.Equal(i + 1, wrapper(ref worker, 1)); }
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 1024; i++) { SolidTileSampler.BeginTile(); wrapper(ref worker, 1); }
-            Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
-            Assert.Equal(2048, worker.Value);
+            int expected = worker.Value;
+            AllocationTestHelper.AssertZeroAllocations(() =>
+            {
+                for (int i = 0; i < 1024; i++) { SolidTileSampler.BeginTile(); wrapper(ref worker, 1); expected++; }
+            });
+            Assert.Equal(expected, worker.Value);
         }
         finally { SolidTileSampler.LeaveSolid(); }
         var fields = Report(profiler);
@@ -147,10 +149,10 @@ public class SolidTileSamplerTests
         try
         {
             for (int i = 0; i < 1024; i++) Capture();
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 8192; i++) Capture();
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.Equal(0, allocated);
+            AllocationTestHelper.AssertZeroAllocations(() =>
+            {
+                for (int i = 0; i < 8192; i++) Capture();
+            });
         }
         finally { SolidTileSampler.LeaveSolid(); }
 

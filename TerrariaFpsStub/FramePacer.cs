@@ -7,7 +7,8 @@ using System.Threading;
 namespace TerrariaFpsStub
 {
     /// <summary>
-    /// High-precision hybrid Sleep + SpinWait frame pacer with 1ms Windows multimedia timer resolution.
+    /// Frame pacer that waits on a high-resolution timer and spins only for the last fraction of a
+    /// millisecond. Older Windows falls back to 1 ms Sleep plus a spin of up to 2 ms.
     /// </summary>
     internal sealed class FramePacer : IDisposable
     {
@@ -19,10 +20,13 @@ namespace TerrariaFpsStub
 
         private readonly double _ticksPerSecond;
         private readonly long _coarseSleepMarginTicks;
+        private readonly long _preciseMarginTicks;
         private readonly Func<long> _getTimestamp;
         private readonly Action<int> _sleep;
         private readonly Action _yield;
         private readonly Action<int> _spinWait;
+        private readonly HighResolutionTimer _timer;
+        private Func<long, bool> _preciseWait; // Duration in 100 ns units; false drops to the Sleep path for good.
         private long _nextFrameTimestamp;
         private int _lastTargetFps;
         private bool _timerPeriodSet;
@@ -31,6 +35,9 @@ namespace TerrariaFpsStub
         {
             _ticksPerSecond = Stopwatch.Frequency;
             _coarseSleepMarginTicks = (long)(_ticksPerSecond * 0.0010); // 1.0 ms spin margin (leaner CPU/power at high FPS)
+            _preciseMarginTicks = PreciseMargin(_ticksPerSecond);
+            _timer = HighResolutionTimer.TryCreate();
+            if (_timer != null) _preciseWait = _timer.Wait;
             try
             {
                 if (TimeBeginPeriod(1) == 0)
@@ -49,15 +56,23 @@ namespace TerrariaFpsStub
             Func<long> getTimestamp,
             Action<int> sleep,
             Action yield,
-            Action<int> spinWait)
+            Action<int> spinWait,
+            Func<long, bool> preciseWait = null)
         {
             _ticksPerSecond = ticksPerSecond > 0 ? ticksPerSecond : Stopwatch.Frequency;
             _coarseSleepMarginTicks = (long)(_ticksPerSecond * 0.0010);
+            _preciseMarginTicks = PreciseMargin(_ticksPerSecond);
+            _preciseWait = preciseWait;
             _getTimestamp = getTimestamp;
             _sleep = sleep;
             _yield = yield;
             _spinWait = spinWait;
         }
+
+        internal bool UsesPreciseTimer => _preciseWait != null;
+
+        // The timer wakes on roughly 0.5 ms boundaries, so stop that far short and spin the rest.
+        private static long PreciseMargin(double ticksPerSecond) => (long)(ticksPerSecond * 0.0005);
 
         private long Now()
         {
@@ -105,7 +120,17 @@ namespace TerrariaFpsStub
                 if (remaining <= 0)
                     break;
 
-                if (remaining > _coarseSleepMarginTicks)
+                if (_preciseWait != null && remaining > _preciseMarginTicks)
+                {
+                    long hundredNs = (long)((remaining - _preciseMarginTicks) * 10_000_000.0 / _ticksPerSecond);
+                    if (hundredNs > 0)
+                    {
+                        if (!_preciseWait(hundredNs)) _preciseWait = null;
+                        continue;
+                    }
+                }
+
+                if (_preciseWait == null && remaining > _coarseSleepMarginTicks)
                 {
                     int sleepMs = (int)((remaining - _coarseSleepMarginTicks) * 1000.0 / _ticksPerSecond);
                     int duration = sleepMs >= 1 ? sleepMs : 0;
@@ -134,6 +159,8 @@ namespace TerrariaFpsStub
 
         public void Dispose()
         {
+            _preciseWait = null;
+            _timer?.Dispose();
             if (_timerPeriodSet)
             {
                 _timerPeriodSet = false;

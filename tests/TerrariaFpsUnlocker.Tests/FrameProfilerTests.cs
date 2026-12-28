@@ -239,9 +239,10 @@ public class FrameProfilerTests
     {
         var profiler = new FrameProfiler { Enabled = true };
         for (int i = 0; i < 20; i++) Capture(i); // JIT all paths, including replacing a slow snapshot.
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 20; i < 1020; i++) Capture(i);
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        AllocationTestHelper.AssertZeroAllocations(() =>
+        {
+            for (int i = 20; i < 1020; i++) Capture(i);
+        });
 
         void Capture(int i)
         {
@@ -407,6 +408,7 @@ public class FrameProfilerTests
             var writer = new ProfilerCsvWriter(csvPath);
             writer.WriteRow("row1");
             writer.WriteRow("row2");
+            Assert.True(writer.Flush(2000));
 
             string[] lines = File.ReadAllLines(csvPath);
             Assert.Equal(3, lines.Length);
@@ -429,9 +431,11 @@ public class FrameProfilerTests
             File.WriteAllText(path, "old capture");
             var writer = new ProfilerCsvWriter(path, FrameProfiler.SlowCsvHeader);
             writer.WriteRow(string.Empty);
+            Assert.True(writer.Flush(2000));
             Assert.Equal(new[] { FrameProfiler.SlowCsvHeader }, File.ReadAllLines(path));
             writer.WriteRow("new frame");
             writer.WriteRow(string.Empty);
+            Assert.True(writer.Flush(2000));
             Assert.Equal(new[] { FrameProfiler.SlowCsvHeader, "new frame" }, File.ReadAllLines(path));
         }
         finally { File.Delete(path); }

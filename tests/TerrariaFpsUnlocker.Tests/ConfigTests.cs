@@ -19,7 +19,7 @@ public class ConfigTests
         Assert.False(cfg.EnableTileScratch);
         Assert.False(cfg.EnableNineSliceBatch);
         Assert.True(cfg.EnableRtStagger);
-        Assert.Equal(0, cfg.RtSliceCount);
+        Assert.Equal(4, cfg.RtSliceCount);
         Assert.False(cfg.EnableGpuLighting);
     }
 

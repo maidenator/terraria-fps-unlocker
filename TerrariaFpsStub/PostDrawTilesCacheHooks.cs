@@ -14,7 +14,7 @@ namespace TerrariaFpsStub
     ///
     /// Covers swaying grass, vines, trees, banners, multi-tiles, pylons, trophies, and unshaded
     /// nature passes while automatically bypassing caching whenever custom shaders (painted nature,
-    /// dyed display dolls/hat racks), tile/tile2 target commits, or >4096 sprites occur.
+    /// dyed display dolls/hat racks), tile/tile2 target commits, or >8192 sprites occur.
     /// </summary>
     internal static class PostDrawTilesCacheHooks
     {
@@ -107,7 +107,6 @@ namespace TerrariaFpsStub
         private static ReplayBatchDelegate _replayBatch;
 
         private static LayerSlot _nonSolidSlot;
-        private static LayerSlot _solidSlot;
 
         private static bool _inPostDraw;
         private static LayerSlot _activeSlot;
@@ -128,7 +127,6 @@ namespace TerrariaFpsStub
         {
             _invalidateVersion++;
             if (_nonSolidSlot != null) _nonSolidSlot.Valid = false;
-            if (_solidSlot != null) _solidSlot.Valid = false;
         }
 
         public static void Reset(bool disposeGpu = false)
@@ -137,7 +135,6 @@ namespace TerrariaFpsStub
             _inPostDraw = false;
             _activeSlot = null;
             _nonSolidSlot?.Clear(disposeGpu);
-            _solidSlot?.Clear(disposeGpu);
         }
 
         public static void ResetStats()
@@ -190,7 +187,6 @@ namespace TerrariaFpsStub
                 Type texElem = texField.FieldType.GetElementType();
                 bool gpuReady = GpuSpriteVertexCache.EnsureInitialized(mainType, sbField, queueField, texField);
                 _nonSolidSlot = new LayerSlot(spriteElem, texElem, gpuReady);
-                _solidSlot = new LayerSlot(spriteElem, texElem, false);
 
                 harmony.Patch(
                     postDraw,

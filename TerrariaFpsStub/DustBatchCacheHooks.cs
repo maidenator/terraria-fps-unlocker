@@ -15,7 +15,7 @@ namespace TerrariaFpsStub
     /// Eliminates redundant 6,000-slot Main.dust[] scans, Lighting.GetColor, Dust.GetAlpha, and
     /// per-particle SpriteBatch.Draw calls across same-tick frames while preserving exact visuals
     /// for all dust types, zoom levels, and gravity inversions. Automatically bypasses caching on
-    /// ticks with dyed dust (ArmorShaderData mid-loop flushes) or >4096 sprites.
+    /// ticks with dyed dust (ArmorShaderData mid-loop flushes) or >8192 sprites.
     /// </summary>
     internal static class DustBatchCacheHooks
     {
@@ -46,6 +46,11 @@ namespace TerrariaFpsStub
         private static bool _installed;
         public static bool Installed => _installed;
         public static bool IsCacheValidForReplay => _installed && _cachedValid;
+
+        // Whether a capture works is only known after drawing, so predict it from the previous attempt.
+        // Ticks with dyed dust bypass the cache and keep interpolating every frame.
+        private static bool _lastCaptureSucceeded = true;
+        public static bool ExpectsCapture => _installed && _lastCaptureSucceeded;
 
         private static ReadFrameStateDelegate _readFrameState;
         private static ReadQueueStateDelegate _readQueueState;
@@ -285,7 +290,8 @@ namespace TerrariaFpsStub
             if (!_inDrawDust) return __exception;
             _inDrawDust = false;
 
-            if (__exception == null && _endCount == 1 && _capturedCount >= 0)
+            _lastCaptureSucceeded = __exception == null && _endCount == 1 && _capturedCount >= 0;
+            if (_lastCaptureSucceeded)
             {
                 _cachedValid = true;
                 _cachedUsesGpu = _captureUsesGpu;

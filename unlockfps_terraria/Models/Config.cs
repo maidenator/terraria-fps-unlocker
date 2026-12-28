@@ -35,7 +35,7 @@ public sealed class Config
     public bool DisableVSync { get; set; }
     public bool EnableNineSliceBatch { get; set; } = false;
     public bool EnableRtStagger { get; set; } = true;
-    public int RtSliceCount { get; set; } = 0;
+    public int RtSliceCount { get; set; } = 4;
     public bool EnableGpuLighting { get; set; } = false;
     public bool EnableWaterOpt { get; set; } = true;
     public bool EnableParticleCache { get; set; } = true;

@@ -190,9 +190,10 @@ public class NineSliceTests
     {
         var batch = new Batch(false, 32); var info = new Info(); var colors = new uint[9]; var lights = new Vector3[9];
         for (int i = 0; i < 100; i++) { batch._queuedSpriteCount = 0; Bulk(batch, Vector2.Zero, info, lights, Vector3.One, Vector3.One, colors); }
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; i++) { batch._queuedSpriteCount = 0; Bulk(batch, Vector2.Zero, info, lights, Vector3.One, Vector3.One, colors); }
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        AllocationTestHelper.AssertZeroAllocations(() =>
+        {
+            for (int i = 0; i < 1000; i++) { batch._queuedSpriteCount = 0; Bulk(batch, Vector2.Zero, info, lights, Vector3.One, Vector3.One, colors); }
+        });
     }
 
     [Fact]

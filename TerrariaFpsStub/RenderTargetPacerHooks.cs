@@ -14,60 +14,14 @@ namespace TerrariaFpsStub
     {
         private enum ActiveSliceKind { None = 0, SolidTile = 1, Wall = 2, NonSolidTile = 3 }
 
-        private sealed class SlicedLayerState
-        {
-            public object BufferA;
-            public object BufferB;
-            public object OriginalTarget;
-            public int Width;
-            public int Height;
-
-            public bool Active;
-            public bool IsAlbedoJob;
-            public int SliceIndex;
-            public int SliceCount;
-            public float AnchorScreenX;
-            public float AnchorScreenY;
-            public float AnchorTargetX;
-            public float AnchorTargetY;
-            public object StagingTarget;
-
-            public void ResetJob()
-            {
-                Active = false;
-                IsAlbedoJob = false;
-                SliceIndex = 0;
-                SliceCount = 0;
-                StagingTarget = null;
-            }
-
-            public void DisposeBuffers(object keepTarget)
-            {
-                ResetJob();
-                TryDisposeIfNot(BufferA, keepTarget);
-                TryDisposeIfNot(BufferB, keepTarget);
-                BufferA = null;
-                BufferB = null;
-                OriginalTarget = null;
-                Width = 0;
-                Height = 0;
-            }
-
-            private static void TryDisposeIfNot(object rt, object keep)
-            {
-                if (rt == null || ReferenceEquals(rt, keep)) return;
-                try { if (rt is IDisposable d) d.Dispose(); } catch { }
-            }
-        }
-
         private static bool _installed;
         private static bool _slicingSupported;
         private static RuntimeSettings _settings;
         private static readonly RenderTargetScheduler _scheduler = new RenderTargetScheduler();
 
-        private static readonly SlicedLayerState _tileSliceState = new SlicedLayerState();
-        private static readonly SlicedLayerState _wallSliceState = new SlicedLayerState();
-        private static readonly SlicedLayerState _tile2SliceState = new SlicedLayerState();
+        private static readonly SlicedLayerState _tileSliceState = new SlicedLayerState(GpuLightingHooks.TileDirty);
+        private static readonly SlicedLayerState _wallSliceState = new SlicedLayerState(GpuLightingHooks.WallDirty);
+        private static readonly SlicedLayerState _tile2SliceState = new SlicedLayerState(GpuLightingHooks.Tile2Dirty);
         private static readonly SlicedLayerState _waterSliceState = new SlicedLayerState();
         private static readonly SlicedLayerState _backWaterSliceState = new SlicedLayerState();
         private static Func<object> _getTilesRenderer;
@@ -389,7 +343,9 @@ namespace TerrariaFpsStub
                     DropBuffers(_backWaterSliceState, _getBackWaterTarget());
                     GraphicsDeviceHooks.ClearWorldTextures();
                     GpuLightingHooks.InvalidateGraphics();
+                    ChunkGeometryHooks.InvalidateAll();
                     WaterOptimizationHooks.Reset();
+                    AsyncLiquidPrepHooks.Reset();
                     DustBatchCacheHooks.Reset(disposeGpu: true);
                     PostDrawTilesCacheHooks.Reset(disposeGpu: true);
                     GpuSpriteVertexCache.DisposeShared();
@@ -412,10 +368,13 @@ namespace TerrariaFpsStub
                     RebuildWithOptionalAlbedo(_getBackWaterTarget(), _renderBackWaterAction, gpuWater);
                     GpuLightingHooks.NotifyWaterTargetUpdated(true, gpuWater);
                     Rebuild(_getBackgroundTarget(), _renderBackgroundAction);
+                    GpuLightingHooks.WallDirty.BeginRedraw();
                     RebuildWithOptionalAlbedo(_getWallTarget(), gpuPrime ? (_renderWallsAction ?? _renderWallsAndBlacksAction) : _renderWallsAndBlacksAction, gpuPrime);
                     GpuLightingHooks.NotifyWallTargetUpdated(gpuPrime);
+                    GpuLightingHooks.TileDirty.BeginRedraw();
                     RebuildWithOptionalAlbedo(_getTileTarget(), _renderTilesAction, gpuPrime);
                     GpuLightingHooks.NotifyTileTargetUpdated(gpuPrime);
+                    GpuLightingHooks.Tile2Dirty.BeginRedraw();
                     RebuildWithOptionalAlbedo(_getTile2Target(), _renderTiles2Action, gpuTile2);
                     GpuLightingHooks.NotifyTile2TargetUpdated(gpuTile2);
 
@@ -536,6 +495,7 @@ namespace TerrariaFpsStub
                         TerrariaHooks.FailureContext(), ex);
                 }
                 Reset();
+                GpuLightingHooks.MarkAllLayersDirty(); // The interrupted redraw may have picked up edits.
                 GraphicsDeviceHooks.Abort();
                 if (!recovery.Stale) recovery.Failed();
                 if (recovery.Disabled) _settings.HookStatus = "Active (degraded: world redraws disabled)";
@@ -857,6 +817,7 @@ namespace TerrariaFpsStub
             }
 
             _executingScheduledTile = true;
+            GpuLightingHooks.Tile2Dirty.BeginRedraw();
             if (gpuAlbedo) GpuLightingHooks.BeginAlbedoRender();
             try { UpdateLayer(t2, _renderTiles2Action); }
             finally
@@ -891,6 +852,7 @@ namespace TerrariaFpsStub
                 if (tileSlices >= 2) { StepSlicedTile(tileSlices, true); return; }
 
                 _executingScheduledTile = true;
+                GpuLightingHooks.TileDirty.BeginRedraw();
                 GpuLightingHooks.BeginAlbedoRender();
                 try { UpdateLayer(t, _renderTilesAction); }
                 finally { GpuLightingHooks.EndAlbedoRender(); _executingScheduledTile = false; }
@@ -929,6 +891,7 @@ namespace TerrariaFpsStub
                 GpuLightingHooks.FullAlbedoWallRebuilds++;
                 if (wallSlices >= 2) { StepSlicedWall(wallSlices, true); return; }
 
+                GpuLightingHooks.WallDirty.BeginRedraw();
                 GpuLightingHooks.BeginAlbedoRender();
                 try { UpdateLayer(w, _renderWallsAction ?? _renderWallsAndBlacksAction); }
                 finally { GpuLightingHooks.EndAlbedoRender(); }
@@ -995,19 +958,15 @@ namespace TerrariaFpsStub
                 _executingScheduledTile = true;
                 try { UpdateLayer(wsl, _renderTilesAction); }
                 finally { _executingScheduledTile = false; }
+                GpuLightingHooks.NotifyTileTargetUpdated(false);
                 return;
             }
 
             bool isFirst = !_tileSliceState.Active;
             if (isFirst)
             {
-                object currentTarget = _getWslTarget(wsl);
-                _tileSliceState.StagingTarget = ReferenceEquals(currentTarget, _tileSliceState.BufferA)
-                    ? _tileSliceState.BufferB : _tileSliceState.BufferA;
-                _tileSliceState.Active = true;
-                _tileSliceState.IsAlbedoJob = isAlbedo;
-                _tileSliceState.SliceIndex = 0;
-                _tileSliceState.SliceCount = sliceCount;
+                GpuLightingHooks.NotifyRedrawStarting(false, wsl);
+                _tileSliceState.BeginJob(_getWslTarget(wsl), isAlbedo, sliceCount);
             }
             else if (!_checkTargetHealth(_tileSliceState.StagingTarget, out _, out _))
             {
@@ -1016,6 +975,7 @@ namespace TerrariaFpsStub
                 _executingScheduledTile = true;
                 try { UpdateLayer(wsl, _renderTilesAction); }
                 finally { _executingScheduledTile = false; }
+                GpuLightingHooks.NotifyTileTargetUpdated(false);
                 return;
             }
 
@@ -1056,7 +1016,7 @@ namespace TerrariaFpsStub
                 _commitWslTarget(wsl, _tileSliceState.StagingTarget, _tileSliceState.AnchorTargetX, _tileSliceState.AnchorTargetY);
                 DisposeIfOriginal(prev, _tileSliceState);
                 GpuLightingHooks.NotifyTileTargetUpdated(useAlbedo);
-                _tileSliceState.ResetJob();
+                _tileSliceState.CompleteJob();
                 _slicedTileCommits++;
             }
         }
@@ -1070,25 +1030,22 @@ namespace TerrariaFpsStub
             {
                 _slicedAborts++;
                 UpdateLayer(wsl, _renderWallsAndBlacksAction);
+                GpuLightingHooks.NotifyWallTargetUpdated(false);
                 return;
             }
 
             bool isFirst = !_wallSliceState.Active;
             if (isFirst)
             {
-                object currentTarget = _getWslTarget(wsl);
-                _wallSliceState.StagingTarget = ReferenceEquals(currentTarget, _wallSliceState.BufferA)
-                    ? _wallSliceState.BufferB : _wallSliceState.BufferA;
-                _wallSliceState.Active = true;
-                _wallSliceState.IsAlbedoJob = isAlbedo;
-                _wallSliceState.SliceIndex = 0;
-                _wallSliceState.SliceCount = sliceCount;
+                GpuLightingHooks.NotifyRedrawStarting(true, wsl);
+                _wallSliceState.BeginJob(_getWslTarget(wsl), isAlbedo, sliceCount);
             }
             else if (!_checkTargetHealth(_wallSliceState.StagingTarget, out _, out _))
             {
                 _wallSliceState.ResetJob();
                 _slicedAborts++;
                 UpdateLayer(wsl, _renderWallsAndBlacksAction);
+                GpuLightingHooks.NotifyWallTargetUpdated(false);
                 return;
             }
 
@@ -1128,7 +1085,7 @@ namespace TerrariaFpsStub
                 _commitWslTarget(wsl, _wallSliceState.StagingTarget, _wallSliceState.AnchorTargetX, _wallSliceState.AnchorTargetY);
                 DisposeIfOriginal(prev, _wallSliceState);
                 GpuLightingHooks.NotifyWallTargetUpdated(useAlbedo);
-                _wallSliceState.ResetJob();
+                _wallSliceState.CompleteJob();
                 _slicedWallCommits++;
             }
         }
@@ -1151,13 +1108,7 @@ namespace TerrariaFpsStub
             bool isFirst = !_tile2SliceState.Active;
             if (isFirst)
             {
-                object currentTarget = _getWslTarget(wsl);
-                _tile2SliceState.StagingTarget = ReferenceEquals(currentTarget, _tile2SliceState.BufferA)
-                    ? _tile2SliceState.BufferB : _tile2SliceState.BufferA;
-                _tile2SliceState.Active = true;
-                _tile2SliceState.IsAlbedoJob = isAlbedo;
-                _tile2SliceState.SliceIndex = 0;
-                _tile2SliceState.SliceCount = sliceCount;
+                _tile2SliceState.BeginJob(_getWslTarget(wsl), isAlbedo, sliceCount);
             }
             else if (!_checkTargetHealth(_tile2SliceState.StagingTarget, out _, out _))
             {
@@ -1204,7 +1155,7 @@ namespace TerrariaFpsStub
                     _commitWslTarget(wsl, _tile2SliceState.StagingTarget, _tile2SliceState.AnchorTargetX, _tile2SliceState.AnchorTargetY);
                     DisposeIfOriginal(prev, _tile2SliceState);
                     GpuLightingHooks.NotifyTile2TargetUpdated(useAlbedo);
-                    _tile2SliceState.ResetJob();
+                    _tile2SliceState.CompleteJob();
                     _slicedTile2Commits++;
                     commitSpecial = true;
                 }
@@ -1306,6 +1257,7 @@ namespace TerrariaFpsStub
                     if (!done)
                     {
                         GpuLightingHooks.FullAlbedoWallRebuilds++;
+                        GpuLightingHooks.WallDirty.BeginRedraw();
                         GpuLightingHooks.BeginAlbedoRender();
                         try { UpdateLayer(wall, _renderWallsAction ?? _renderWallsAndBlacksAction); }
                         finally { GpuLightingHooks.EndAlbedoRender(); }
@@ -1337,6 +1289,7 @@ namespace TerrariaFpsStub
                     if (!done)
                     {
                         GpuLightingHooks.FullAlbedoTileRebuilds++;
+                        GpuLightingHooks.TileDirty.BeginRedraw();
                         GpuLightingHooks.BeginAlbedoRender();
                         try { UpdateLayer(tile, _renderTilesAction); }
                         finally { GpuLightingHooks.EndAlbedoRender(); }
@@ -1359,6 +1312,7 @@ namespace TerrariaFpsStub
                 bool gpuTile2 = GpuLightingHooks.Installed && GpuLightingHooks.IsActiveNow && GpuLightingHooks.IsTile2GpuLightingReady;
                 if (gpuTile2)
                 {
+                    GpuLightingHooks.Tile2Dirty.BeginRedraw();
                     GpuLightingHooks.BeginAlbedoRender();
                     try { UpdateLayer(tile2, _renderTiles2Action); }
                     finally { GpuLightingHooks.EndAlbedoRender(); }
