@@ -46,7 +46,7 @@ namespace TerrariaFpsStub
         private static double _targetFrameTime = DefaultTargetFrameTime;
         private static FieldInfo _frameSkipModeField;
         private static object _frameSkipOffValue;
-        private static FieldInfo _updateTimeAccumField;
+        private static int _frameSkipOffInt;
         private static bool _wasFocused = true;
         private static bool _wasRecovering;
         private static FieldInfo _updateTimeAccumulatorField;
@@ -59,13 +59,18 @@ namespace TerrariaFpsStub
         private static PropertyInfo _isActiveProp;
         private static MethodInfo _lightTilesMethod;
 
-        // Compiled hot-path getters (avoid per-frame FieldInfo.GetValue reflection)
+        // Compiled hot-path getters/setters (avoid per-frame FieldInfo/PropertyInfo reflection and boxing)
         private static Func<int> _getFrameSkipMode;
+        private static Action<int> _setFrameSkipMode;
         private static Func<double> _getUpdateTimeAccumulator;
+        private static Action<double> _setUpdateTimeAccumulator;
+        private static Action<int> _setRenderCount;
+        private static Func<object, bool> _getIsActive;
         private static Func<uint> _getGameUpdateCount;
         private static Func<bool> _getShowSplash;
         private static Func<bool> _getUsingNewLighting;
         private static Func<int> _getLightingMode;
+        private static Action _refreshMouseAction;
 
         // High-FPS mouse refresh reflection (Terraria.GameInput.PlayerInput + Microsoft.Xna.Framework.Input.Mouse)
         private static MethodInfo _mouseGetStateMethod;
@@ -441,7 +446,6 @@ namespace TerrariaFpsStub
             }
 
             _frameSkipModeField = mainType.GetField("FrameSkipMode", StaticAny);
-            _updateTimeAccumField = mainType.GetField("UpdateTimeAccumulator", StaticAny);
             if (_frameSkipModeField != null && _frameSkipModeField.FieldType.IsEnum)
             {
                 try
@@ -452,6 +456,7 @@ namespace TerrariaFpsStub
                 {
                     _frameSkipOffValue = Enum.ToObject(_frameSkipModeField.FieldType, 0);
                 }
+                try { _frameSkipOffInt = Convert.ToInt32(_frameSkipOffValue); } catch { _frameSkipOffInt = 0; }
             }
 
             _updateTimeAccumulatorField = mainType.GetField("UpdateTimeAccumulator", StaticAny);
@@ -489,15 +494,30 @@ namespace TerrariaFpsStub
             }
 
             _getFrameSkipMode = null;
+            _setFrameSkipMode = null;
             if (_frameSkipModeField != null && _frameSkipModeField.FieldType.IsEnum &&
                 Enum.GetUnderlyingType(_frameSkipModeField.FieldType) == typeof(int))
             {
                 _getFrameSkipMode = BuildStaticFieldGetter<int>(_frameSkipModeField);
+                _setFrameSkipMode = BuildStaticFieldSetter<int>(_frameSkipModeField);
             }
 
             _getUpdateTimeAccumulator = _updateTimeAccumulatorField != null && _updateTimeAccumulatorField.FieldType == typeof(double)
                 ? BuildStaticFieldGetter<double>(_updateTimeAccumulatorField)
                 : null;
+            _setUpdateTimeAccumulator = _updateTimeAccumulatorField != null && _updateTimeAccumulatorField.FieldType == typeof(double)
+                ? BuildStaticFieldSetter<double>(_updateTimeAccumulatorField)
+                : null;
+            _setRenderCount = _renderCountField != null && _renderCountField.FieldType == typeof(int)
+                ? BuildStaticFieldSetter<int>(_renderCountField)
+                : null;
+
+            _getIsActive = null;
+            MethodInfo isActiveGetter = _isActiveProp?.GetGetMethod(true);
+            if (isActiveGetter != null && _isActiveProp.PropertyType == typeof(bool))
+            {
+                _getIsActive = BuildInstanceMethodGetter<bool>(isActiveGetter);
+            }
 
             _getGameUpdateCount = null;
             if (_gameUpdateCountProp != null && _gameUpdateCountProp.PropertyType == typeof(uint))
@@ -578,23 +598,136 @@ namespace TerrariaFpsStub
                                      _mouseXProp != null && _mouseYProp != null && _mouseScrollProp != null &&
                                      _mouseLeftProp != null && _mouseMidProp != null && _mouseRightProp != null &&
                                      _mouseXb1Prop != null && _mouseXb2Prop != null;
+                if (_mouseRefreshReady)
+                {
+                    _refreshMouseAction = BuildMouseRefreshDelegate(piType, mouseStateType, vecType);
+                }
             }
             catch (Exception ex)
             {
                 StubLogger.Warn($"Could not bind mouse refresh: {ex.Message}");
                 _mouseRefreshReady = false;
+                _refreshMouseAction = null;
+            }
+        }
+
+        private static Action BuildMouseRefreshDelegate(Type piType, Type mouseStateType, Type vecType)
+        {
+            try
+            {
+                if (!mouseStateType.IsValueType || !vecType.IsValueType) return null;
+                if (_piMouseXField.FieldType != typeof(int) || _piMouseYField.FieldType != typeof(int)) return null;
+                if (_vecXField.FieldType != typeof(float) || _vecYField.FieldType != typeof(float)) return null;
+
+                MethodInfo getX = _mouseXProp.GetGetMethod(true);
+                MethodInfo getY = _mouseYProp.GetGetMethod(true);
+                MethodInfo getScroll = _mouseScrollProp.GetGetMethod(true);
+                MethodInfo getLeft = _mouseLeftProp.GetGetMethod(true);
+                MethodInfo getMid = _mouseMidProp.GetGetMethod(true);
+                MethodInfo getRight = _mouseRightProp.GetGetMethod(true);
+                MethodInfo getXb1 = _mouseXb1Prop.GetGetMethod(true);
+                MethodInfo getXb2 = _mouseXb2Prop.GetGetMethod(true);
+                if (getX == null || getY == null || getScroll == null || getLeft == null
+                    || getMid == null || getRight == null || getXb1 == null || getXb2 == null)
+                    return null;
+
+                ParameterInfo[] ctorParams = _mouseStateCtor.GetParameters();
+                if (ctorParams.Length != 8
+                    || ctorParams[0].ParameterType != typeof(int)
+                    || ctorParams[1].ParameterType != typeof(int)
+                    || ctorParams[2].ParameterType != getScroll.ReturnType
+                    || ctorParams[3].ParameterType != getLeft.ReturnType
+                    || ctorParams[4].ParameterType != getMid.ReturnType
+                    || ctorParams[5].ParameterType != getRight.ReturnType
+                    || ctorParams[6].ParameterType != getXb1.ReturnType
+                    || ctorParams[7].ParameterType != getXb2.ReturnType)
+                    return null;
+
+                var dm = new DynamicMethod("RefreshHardwareMouse", typeof(void), Type.EmptyTypes, piType.Module, true);
+                var il = dm.GetILGenerator();
+                LocalBuilder locState = il.DeclareLocal(mouseStateType);
+                LocalBuilder locOld = il.DeclareLocal(mouseStateType);
+                LocalBuilder locSx = il.DeclareLocal(typeof(int));
+                LocalBuilder locSy = il.DeclareLocal(typeof(int));
+
+                // MouseState state = Mouse.GetState();
+                il.Emit(OpCodes.Call, _mouseGetStateMethod);
+                il.Emit(OpCodes.Stloc, locState);
+
+                // MouseState old = PlayerInput.MouseInfo;
+                il.Emit(OpCodes.Ldsfld, _piMouseInfoField);
+                il.Emit(OpCodes.Stloc, locOld);
+
+                // int sx = state.X; int sy = state.Y;
+                il.Emit(OpCodes.Ldloca, locState);
+                il.Emit(OpCodes.Call, getX);
+                il.Emit(OpCodes.Stloc, locSx);
+
+                il.Emit(OpCodes.Ldloca, locState);
+                il.Emit(OpCodes.Call, getY);
+                il.Emit(OpCodes.Stloc, locSy);
+
+                // PlayerInput.MouseX = (int)(sx * PlayerInput.RawMouseScale.X);
+                il.Emit(OpCodes.Ldloc, locSx);
+                il.Emit(OpCodes.Conv_R4);
+                il.Emit(OpCodes.Ldsflda, _piRawMouseScaleField);
+                il.Emit(OpCodes.Ldfld, _vecXField);
+                il.Emit(OpCodes.Mul);
+                il.Emit(OpCodes.Conv_I4);
+                il.Emit(OpCodes.Stsfld, _piMouseXField);
+
+                // PlayerInput.MouseY = (int)(sy * PlayerInput.RawMouseScale.Y);
+                il.Emit(OpCodes.Ldloc, locSy);
+                il.Emit(OpCodes.Conv_R4);
+                il.Emit(OpCodes.Ldsflda, _piRawMouseScaleField);
+                il.Emit(OpCodes.Ldfld, _vecYField);
+                il.Emit(OpCodes.Mul);
+                il.Emit(OpCodes.Conv_I4);
+                il.Emit(OpCodes.Stsfld, _piMouseYField);
+
+                // PlayerInput.MouseInfo = new MouseState(sx, sy, old.ScrollWheelValue, old.LeftButton, ...);
+                il.Emit(OpCodes.Ldloc, locSx);
+                il.Emit(OpCodes.Ldloc, locSy);
+                il.Emit(OpCodes.Ldloca, locOld); il.Emit(OpCodes.Call, getScroll);
+                il.Emit(OpCodes.Ldloca, locOld); il.Emit(OpCodes.Call, getLeft);
+                il.Emit(OpCodes.Ldloca, locOld); il.Emit(OpCodes.Call, getMid);
+                il.Emit(OpCodes.Ldloca, locOld); il.Emit(OpCodes.Call, getRight);
+                il.Emit(OpCodes.Ldloca, locOld); il.Emit(OpCodes.Call, getXb1);
+                il.Emit(OpCodes.Ldloca, locOld); il.Emit(OpCodes.Call, getXb2);
+                il.Emit(OpCodes.Newobj, _mouseStateCtor);
+                il.Emit(OpCodes.Stsfld, _piMouseInfoField);
+
+                il.Emit(OpCodes.Call, _piUpdateMainMouseMethod);
+                il.Emit(OpCodes.Call, _piCacheMouseForZoomMethod);
+                il.Emit(OpCodes.Ret);
+
+                return (Action)dm.CreateDelegate(typeof(Action));
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn($"Falling back to reflection for mouse refresh: {ex.Message}");
+                return null;
             }
         }
 
         private static void ClampUpdateAccumulator()
         {
-            if (_updateTimeAccumField == null) return;
+            if (_getUpdateTimeAccumulator != null && _setUpdateTimeAccumulator != null)
+            {
+                if (_getUpdateTimeAccumulator() > 0.017)
+                {
+                    _setUpdateTimeAccumulator(0.016666666666666666);
+                }
+                return;
+            }
+
+            if (_updateTimeAccumulatorField == null) return;
             try
             {
-                object val = _updateTimeAccumField.GetValue(null);
+                object val = _updateTimeAccumulatorField.GetValue(null);
                 if (val is double d && d > 0.017)
                 {
-                    _updateTimeAccumField.SetValue(null, 0.016666666666666666);
+                    _updateTimeAccumulatorField.SetValue(null, 0.016666666666666666);
                 }
             }
             catch { }
@@ -618,9 +751,16 @@ namespace TerrariaFpsStub
             if (_settings == null) return;
             ObserveTelemetryContext();
 
-            if (_isActiveProp != null && __instance != null)
+            if (__instance != null)
             {
-                try { _settings.IsGameFocused = (bool)_isActiveProp.GetValue(__instance, null); } catch { }
+                if (_getIsActive != null)
+                {
+                    try { _settings.IsGameFocused = _getIsActive(__instance); } catch { }
+                }
+                else if (_isActiveProp != null)
+                {
+                    try { _settings.IsGameFocused = (bool)_isActiveProp.GetValue(__instance, null); } catch { }
+                }
             }
 
             // Clamp Terraria's UpdateTimeAccumulator on focus return or graphics device recovery
@@ -644,16 +784,24 @@ namespace TerrariaFpsStub
 
             if (IsShowingSplash()) return;
 
-            if (_settings.ForceFrameSkipOff && _frameSkipModeField != null && _frameSkipOffValue != null)
+            if (_settings.ForceFrameSkipOff)
             {
-                try
+                if (_getFrameSkipMode != null && _setFrameSkipMode != null)
                 {
-                    object cur = _frameSkipModeField.GetValue(null);
-                    if (!Equals(cur, _frameSkipOffValue))
-                        _frameSkipModeField.SetValue(null, _frameSkipOffValue);
+                    if (_getFrameSkipMode() != _frameSkipOffInt)
+                        _setFrameSkipMode(_frameSkipOffInt);
                 }
-                catch
+                else if (_frameSkipModeField != null && _frameSkipOffValue != null)
                 {
+                    try
+                    {
+                        object cur = _frameSkipModeField.GetValue(null);
+                        if (!Equals(cur, _frameSkipOffValue))
+                            _frameSkipModeField.SetValue(null, _frameSkipOffValue);
+                    }
+                    catch
+                    {
+                    }
                 }
             }
 
@@ -663,31 +811,38 @@ namespace TerrariaFpsStub
             {
                 try
                 {
-                    object state = _mouseGetStateMethod.Invoke(null, null);
-                    object old = _piMouseInfoField.GetValue(null);
-                    object rawScale = _piRawMouseScaleField.GetValue(null);
-
-                    int sx = (int)_mouseXProp.GetValue(state, null);
-                    int sy = (int)_mouseYProp.GetValue(state, null);
-                    float rx = (float)_vecXField.GetValue(rawScale);
-                    float ry = (float)_vecYField.GetValue(rawScale);
-
-                    _piMouseXField.SetValue(null, (int)(sx * rx));
-                    _piMouseYField.SetValue(null, (int)(sy * ry));
-
-                    object merged = _mouseStateCtor.Invoke(new[]
+                    if (_refreshMouseAction != null)
                     {
-                        sx, sy,
-                        _mouseScrollProp.GetValue(old, null),
-                        _mouseLeftProp.GetValue(old, null),
-                        _mouseMidProp.GetValue(old, null),
-                        _mouseRightProp.GetValue(old, null),
-                        _mouseXb1Prop.GetValue(old, null),
-                        _mouseXb2Prop.GetValue(old, null)
-                    });
-                    _piMouseInfoField.SetValue(null, merged);
-                    _piUpdateMainMouseMethod.Invoke(null, null);
-                    _piCacheMouseForZoomMethod.Invoke(null, null);
+                        _refreshMouseAction();
+                    }
+                    else
+                    {
+                        object state = _mouseGetStateMethod.Invoke(null, null);
+                        object old = _piMouseInfoField.GetValue(null);
+                        object rawScale = _piRawMouseScaleField.GetValue(null);
+
+                        int sx = (int)_mouseXProp.GetValue(state, null);
+                        int sy = (int)_mouseYProp.GetValue(state, null);
+                        float rx = (float)_vecXField.GetValue(rawScale);
+                        float ry = (float)_vecYField.GetValue(rawScale);
+
+                        _piMouseXField.SetValue(null, (int)(sx * rx));
+                        _piMouseYField.SetValue(null, (int)(sy * ry));
+
+                        object merged = _mouseStateCtor.Invoke(new[]
+                        {
+                            sx, sy,
+                            _mouseScrollProp.GetValue(old, null),
+                            _mouseLeftProp.GetValue(old, null),
+                            _mouseMidProp.GetValue(old, null),
+                            _mouseRightProp.GetValue(old, null),
+                            _mouseXb1Prop.GetValue(old, null),
+                            _mouseXb2Prop.GetValue(old, null)
+                        });
+                        _piMouseInfoField.SetValue(null, merged);
+                        _piUpdateMainMouseMethod.Invoke(null, null);
+                        _piCacheMouseForZoomMethod.Invoke(null, null);
+                    }
                 }
                 catch
                 {
@@ -787,7 +942,11 @@ namespace TerrariaFpsStub
 
         private static void SkipLightStage()
         {
-            if (_renderCountField != null)
+            if (_setRenderCount != null)
+            {
+                _setRenderCount(99);
+            }
+            else if (_renderCountField != null)
             {
                 try { _renderCountField.SetValue(null, 99); } catch { }
             }
@@ -917,8 +1076,11 @@ namespace TerrariaFpsStub
             if (inMenu != _lastMenuState)
             {
                 _lastMenuState = inMenu;
+                ActiveNpcCompactionHooks.Reset();
+                ActivePlayerCompactionHooks.Reset();
                 if (inMenu)
                 {
+                    _interpolation.Reset();
                     AsyncMinimapHooks.Reset();
                     AsyncLiquidPrepHooks.Reset();
                     ChunkGeometryHooks.InvalidateAll();
@@ -946,7 +1108,7 @@ namespace TerrariaFpsStub
                 }
             }
 
-            if (curMode != 0 || inMenu) return;
+            if (curMode != 0 || inMenu || _interpolation.IsGamePaused()) return;
             if (_skipNextFrame) { _skipNextFrame = false; return; }
             if (!_interpolationCoreBound) return;
 
@@ -1022,6 +1184,43 @@ namespace TerrariaFpsStub
             catch (Exception ex)
             {
                 StubLogger.Warn($"Falling back to reflection for static field '{field.Name}': {ex.Message}");
+                return null;
+            }
+        }
+
+        internal static Action<T> BuildStaticFieldSetter<T>(FieldInfo field)
+        {
+            try
+            {
+                var dm = new DynamicMethod("SetStatic_" + field.Name, typeof(void), new[] { typeof(T) }, field.DeclaringType.Module, true);
+                var il = dm.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Stsfld, field);
+                il.Emit(OpCodes.Ret);
+                return (Action<T>)dm.CreateDelegate(typeof(Action<T>));
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn($"Falling back to reflection for static field setter '{field.Name}': {ex.Message}");
+                return null;
+            }
+        }
+
+        private static Func<object, T> BuildInstanceMethodGetter<T>(MethodInfo getter)
+        {
+            try
+            {
+                var dm = new DynamicMethod("GetInst_" + getter.Name, typeof(T), new[] { typeof(object) }, getter.DeclaringType.Module, true);
+                var il = dm.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Castclass, getter.DeclaringType);
+                il.Emit(getter.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, getter);
+                il.Emit(OpCodes.Ret);
+                return (Func<object, T>)dm.CreateDelegate(typeof(Func<object, T>));
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn($"Falling back to reflection for instance getter '{getter.Name}': {ex.Message}");
                 return null;
             }
         }

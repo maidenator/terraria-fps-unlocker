@@ -108,14 +108,33 @@ internal static class UpdateInstaller
             }
             catch (IOException) when (attempt < 4 && File.Exists(staged) && !File.Exists(backup)) { Thread.Sleep(250); }
         }
-        bool started;
-        using (var installed = File.OpenRead(target))
-            started = Convert.ToHexString(SHA256.HashData(installed)).Equals(hash, StringComparison.OrdinalIgnoreCase) && restart();
-        if (started)
+        bool verified;
+        try
+        {
+            using var installed = File.OpenRead(target);
+            verified = Convert.ToHexString(SHA256.HashData(installed)).Equals(hash, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            if (File.Exists(backup))
+            {
+                try { File.Replace(backup, target, null); } catch { }
+            }
+            throw;
+        }
+
+        if (!verified)
+        {
+            File.Replace(backup, target, null);
+            return false;
+        }
+
+        if (restart())
         {
             Delete(backup);
             return true;
         }
+
         File.Replace(backup, target, null);
         return false;
     }

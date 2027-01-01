@@ -340,4 +340,29 @@ public sealed class AsyncIoWriterTests : IDisposable
         Assert.Equal(0, writer.DroppedRecords);
         Assert.Equal(0, writer.WriteErrors);
     }
+
+    [Fact]
+    public void MutexGuardedAppends_SerializeConcurrentWritersToSameLogFile()
+    {
+        string logPath = Path.Combine(_tempDir, "stub.log");
+        string mutexName = @"Local\TerrariaFpsUnlocker_Test_" + Guid.NewGuid().ToString("N");
+
+        using var writerA = new AsyncIoWriter(capacity: 256, autoStart: true);
+        using var writerB = new AsyncIoWriter(capacity: 256, autoStart: true);
+
+        const int linesEach = 100;
+        for (int i = 0; i < linesEach; i++)
+        {
+            Assert.True(writerA.TryEnqueueAppend(logPath, $"A-{i}{Environment.NewLine}", null, mutexName));
+            Assert.True(writerB.TryEnqueueAppend(logPath, $"B-{i}{Environment.NewLine}", null, mutexName));
+        }
+
+        Assert.True(writerA.Flush(3000));
+        Assert.True(writerB.Flush(3000));
+
+        string[] lines = File.ReadAllLines(logPath);
+        Assert.Equal(linesEach * 2, lines.Length);
+        Assert.Equal(0, writerA.WriteErrors);
+        Assert.Equal(0, writerB.WriteErrors);
+    }
 }

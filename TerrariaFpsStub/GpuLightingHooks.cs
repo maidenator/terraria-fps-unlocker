@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -24,6 +25,10 @@ namespace TerrariaFpsStub
         private const int ScrollMarginTiles = 2;
         private const int TilePeriodicRefreshCycles = 45;
         private const int WallPeriodicRefreshCycles = 60;
+        private const int StationaryTileRefreshCycles = 24; // ~1.6s at 15 Hz lighting cadence
+        private const int StationaryWallRefreshCycles = 30; // ~2.0s at 15 Hz lighting cadence
+        private static readonly long StationaryTileRefreshTicks = (long)(Stopwatch.Frequency * 1.5);
+        private static readonly long StationaryWallRefreshTicks = (long)(Stopwatch.Frequency * 2.0);
 
         private static bool _installed;
         private static bool _shaderFailed;
@@ -84,6 +89,8 @@ namespace TerrariaFpsStub
         private static int _tileCleanCycles;
         private static int _wallCleanCycles;
         private static int _tile2CleanCycles;
+        private static long _lastTileFullRefreshStamp;
+        private static long _lastWallFullRefreshStamp;
         private static bool _hasLastTile2Origin;
         private static int _lastTile2OriginX, _lastTile2OriginY;
 
@@ -194,7 +201,11 @@ namespace TerrariaFpsStub
             if (isAlbedo)
             {
                 _tilesDirty = false;
-                if (resetPeriodicCounter) _tileCleanCycles = 0;
+                if (resetPeriodicCounter)
+                {
+                    _tileCleanCycles = 0;
+                    _lastTileFullRefreshStamp = Stopwatch.GetTimestamp();
+                }
                 CacheLayerBounds(false);
                 if (!resetPeriodicCounter && _pruneTileEntityCaches != null && _hasTileBounds)
                     _pruneTileEntityCaches(_tileMinX, _tileMaxX, _tileMinY, _tileMaxY);
@@ -212,7 +223,11 @@ namespace TerrariaFpsStub
             if (isAlbedo)
             {
                 _wallsDirty = false;
-                if (resetPeriodicCounter) _wallCleanCycles = 0;
+                if (resetPeriodicCounter)
+                {
+                    _wallCleanCycles = 0;
+                    _lastWallFullRefreshStamp = Stopwatch.GetTimestamp();
+                }
                 CacheLayerBounds(true);
             }
             else
@@ -276,7 +291,7 @@ namespace TerrariaFpsStub
         {
             if (!_tile2TargetIsAlbedo || !_tile2GpuLightReady || _tile2Dirty || _tilePaintPending)
                 return false;
-            if (++_tile2CleanCycles >= WallPeriodicRefreshCycles)
+            if (++_tile2CleanCycles >= StationaryTileRefreshCycles)
                 return false;
             if (!_hasLastTile2Origin || _readWslBounds == null || _readCamOrigin == null)
                 return false;
@@ -317,6 +332,8 @@ namespace TerrariaFpsStub
             _tileCleanCycles = 0;
             _wallCleanCycles = 0;
             _tile2CleanCycles = 0;
+            _lastTileFullRefreshStamp = 0;
+            _lastWallFullRefreshStamp = 0;
         }
 
         internal static void InvalidateGraphics()
@@ -463,22 +480,35 @@ namespace TerrariaFpsStub
                     harmony.Patch(presentMethod, postfix: new HarmonyMethod(typeof(GpuLightingHooks), nameof(LightingPresentPostfix)));
                 }
 
-                // Patch WorldGen tile/wall mutation entry points for dirty invalidation
+                // Patch WorldGen & Wiring tile/wall mutation entry points for dirty invalidation
                 if (wgType != null)
                 {
                     var markTilesSq = new HarmonyMethod(typeof(GpuLightingHooks), nameof(MarkTilesSqPostfix));
                     var markTilesAny = new HarmonyMethod(typeof(GpuLightingHooks), nameof(MarkTilesAnyPostfix));
+                    var markTilesAnyPos = new HarmonyMethod(typeof(GpuLightingHooks), nameof(MarkTilesAnyPosPostfix));
+                    var markRangeFrame = new HarmonyMethod(typeof(GpuLightingHooks), nameof(MarkRangeFramePostfix));
+                    var markConvert = new HarmonyMethod(typeof(GpuLightingHooks), nameof(MarkConvertPostfix));
                     var markWalls = new HarmonyMethod(typeof(GpuLightingHooks), nameof(MarkWallsDirtyPostfix));
                     TryPostfix(harmony, wgType, "SquareTileFrame", markTilesSq);
                     TryPostfix(harmony, wgType, "PlaceTile", markTilesSq);
                     TryPostfix(harmony, wgType, "KillTile", markTilesAny);
+                    TryPostfixAll(harmony, wgType, "TileFrame", markTilesAnyPos, 2);
+                    TryPostfixAll(harmony, wgType, "RangeFrame", markRangeFrame, 4);
+                    TryPostfixAll(harmony, wgType, "Convert", markConvert, 2);
                     TryPostfix(harmony, wgType, "SquareWallFrame", markWalls);
                     TryPostfix(harmony, wgType, "PlaceWall", markWalls);
                     TryPostfix(harmony, wgType, "KillWall", markWalls);
                 }
 
+                Type wiringType = terrariaAsm.GetType("Terraria.Wiring", false);
+                if (wiringType != null)
+                {
+                    var markTilesAnyPos = new HarmonyMethod(typeof(GpuLightingHooks), nameof(MarkTilesAnyPosPostfix));
+                    TryPostfixAll(harmony, wiringType, "Actuate", markTilesAnyPos, 2);
+                    TryPostfixAll(harmony, wiringType, "ActuateForced", markTilesAnyPos, 2);
+                }
+
                 _installed = true;
-                AsyncLightingHooks.NotifySpecialVision(0, _applySpecialVision);
                 InstallTile2GpuLighting(harmony, mainType, wslType);
                 InstallWaterGpuLighting(harmony, terrariaAsm, mainType, tdType, lightingType, wslType);
                 StubLogger.Info("GpuLight: installed GPU-side LightMap compositing + 1-quad albedo + incremental scroll-strip cache.");
@@ -501,6 +531,26 @@ namespace TerrariaFpsStub
             {
                 MethodInfo m = type.GetMethod(name, StaticAny);
                 if (m != null) harmony.Patch(m, postfix: postfix);
+            }
+            catch { }
+        }
+
+        private static void TryPostfixAll(Harmony harmony, Type type, string name, HarmonyMethod postfix, int minIntParams)
+        {
+            try
+            {
+                foreach (MethodInfo m in type.GetMethods(StaticAny))
+                {
+                    if (m.Name != name) continue;
+                    ParameterInfo[] ps = m.GetParameters();
+                    if (ps.Length < minIntParams) continue;
+                    bool match = true;
+                    for (int k = 0; k < minIntParams; k++)
+                    {
+                        if (ps[k].ParameterType != typeof(int)) { match = false; break; }
+                    }
+                    if (match) harmony.Patch(m, postfix: postfix);
+                }
             }
             catch { }
         }
@@ -653,6 +703,49 @@ namespace TerrariaFpsStub
             }
         }
 
+        private static void MarkTilesAnyPosPostfix(int __0, int __1)
+        {
+            if (!_hasTileBounds || (__0 >= _tileMinX && __0 <= _tileMaxX && __1 >= _tileMinY && __1 <= _tileMaxY))
+            {
+                _tilesDirty = true;
+                _tile2Dirty = true;
+            }
+        }
+
+        private static void MarkRangeFramePostfix(int __0, int __1, int __2, int __3)
+        {
+            int minX = __0 <= __2 ? __0 : __2;
+            int maxX = __0 <= __2 ? __2 : __0;
+            int minY = __1 <= __3 ? __1 : __3;
+            int maxY = __1 <= __3 ? __3 : __1;
+
+            if (!_hasTileBounds || (maxX >= _tileMinX && minX <= _tileMaxX && maxY >= _tileMinY && minY <= _tileMaxY))
+            {
+                _tilesDirty = true;
+                _tile2Dirty = true;
+            }
+            if (!_hasWallBounds || (maxX >= _wallMinX && minX <= _wallMaxX && maxY >= _wallMinY && minY <= _wallMaxY))
+            {
+                _wallsDirty = true;
+            }
+        }
+
+        private static void MarkConvertPostfix(int __0, int __1)
+        {
+            const int ConvertPad = 12;
+            if (!_hasTileBounds || (__0 + ConvertPad >= _tileMinX && __0 - ConvertPad <= _tileMaxX
+                && __1 + ConvertPad >= _tileMinY && __1 - ConvertPad <= _tileMaxY))
+            {
+                _tilesDirty = true;
+                _tile2Dirty = true;
+            }
+            if (!_hasWallBounds || (__0 + ConvertPad >= _wallMinX && __0 - ConvertPad <= _wallMaxX
+                && __1 + ConvertPad >= _wallMinY && __1 - ConvertPad <= _wallMaxY))
+            {
+                _wallsDirty = true;
+            }
+        }
+
         private static void MarkWallsDirtyPostfix(int i, int j)
         {
             if (!_hasWallBounds || (i >= _wallMinX && i <= _wallMaxX && j >= _wallMinY && j <= _wallMaxY))
@@ -677,12 +770,11 @@ namespace TerrariaFpsStub
                 }
 
                 int visionMask = _getSpecialVisionMask != null ? _getSpecialVisionMask() : 0;
-                if (visionMask != _lastVisionMask)
+                bool visionChanged = visionMask != _lastVisionMask;
+                if (visionChanged)
                 {
                     _lastVisionMask = visionMask;
                     _lightMapDirty = true;
-                    AsyncLightingHooks.NotifySpecialVision(visionMask, _applySpecialVision);
-                    AsyncLightingHooks.TrySubmitCurrent();
                 }
 
                 int tw = 0, th = 0;
@@ -691,9 +783,23 @@ namespace TerrariaFpsStub
                 {
                     if (AsyncLightingHooks.IsActive)
                     {
-                        int seq = (!texHealthy || !_hasUploadedLightMap) ? 0 : _lastAsyncLightSeq;
+                        int seq = (!texHealthy || !_hasUploadedLightMap || visionChanged) ? 0 : _lastAsyncLightSeq;
                         if (AsyncLightingHooks.TryGetPackedLightMap(ref seq, out uint[] asyncPixels, out int aax, out int aay, out int alw, out int alh))
                         {
+                            uint[] uploadPixels = asyncPixels;
+                            int pixelCount = alw * alh;
+                            if (visionMask != 0 && _applySpecialVision != null)
+                            {
+                                // Apply special-vision overlays strictly on the main thread onto a
+                                // scratch copy so Main.tile/LocalPlayer/IsTileDangerous are never read
+                                // off-thread and the worker's clean packed buffer remains reusable.
+                                if (_lightPixels == null || _lightPixels.Length < pixelCount)
+                                    _lightPixels = new uint[pixelCount];
+                                Buffer.BlockCopy(asyncPixels, 0, _lightPixels, 0, pixelCount * sizeof(uint));
+                                _applySpecialVision(_lightPixels, aax, aay, alw, alh, visionMask);
+                                uploadPixels = _lightPixels;
+                            }
+
                             if (!texHealthy || tw != alw || th != alh)
                             {
                                 try { (_lightTexture as IDisposable)?.Dispose(); } catch { }
@@ -701,7 +807,7 @@ namespace TerrariaFpsStub
                                 if (_lightTexture == null) return false;
                             }
 
-                            _uploadTexture(_lightTexture, asyncPixels, alw * alh);
+                            _uploadTexture(_lightTexture, uploadPixels, pixelCount);
                             _areaX = aax;
                             _areaY = aay;
                             _lightW = alw;
@@ -713,7 +819,7 @@ namespace TerrariaFpsStub
                             return true;
                         }
 
-                        if (_hasUploadedLightMap && texHealthy)
+                        if (!visionChanged && _hasUploadedLightMap && texHealthy)
                             return true;
                     }
 
@@ -910,6 +1016,19 @@ namespace TerrariaFpsStub
                 // 15 Hz so animations run at vanilla speed instead of freezing.
                 if (hasAnimated)
                     return AlbedoUpdateAction.FullRebuild;
+
+                // Periodic stationary refresh fallback (~1.5s tiles / ~2.0s walls) so unhooked
+                // multiplayer, door, wiring, or direct Main.tile edits never remain frozen indefinitely.
+                long now = Stopwatch.GetTimestamp();
+                long lastStamp = isWall ? _lastWallFullRefreshStamp : _lastTileFullRefreshStamp;
+                long maxAge = isWall ? StationaryWallRefreshTicks : StationaryTileRefreshTicks;
+                int stationaryCycles = isWall ? ++_wallCleanCycles : ++_tileCleanCycles;
+                int maxStationaryCycles = isWall ? StationaryWallRefreshCycles : StationaryTileRefreshCycles;
+                if (stationaryCycles >= maxStationaryCycles || (lastStamp != 0 && now - lastStamp >= maxAge))
+                {
+                    if (!isWall) FullTilePeriodic++;
+                    return AlbedoUpdateAction.FullRebuild;
+                }
 
                 if (isWall) SkippedWallRebuilds++; else SkippedTileRebuilds++;
                 return AlbedoUpdateAction.None;

@@ -19,13 +19,11 @@ namespace TerrariaFpsStub
         public const int MaxCells = MaxWidth * MaxHeight;
         public const int DefaultInitialCapacityCells = 256 * 160;
 
-        public delegate void VisionOverlayCallback(
-            uint[] pixels,
-            int areaX,
-            int areaY,
-            int width,
-            int height,
-            int visionMask);
+        /// <summary>
+        /// Optional test-only synchronization hook invoked on the worker thread after packing
+        /// completes and before publishing the output slot. Never used in production.
+        /// </summary>
+        internal Action TestBeforePublishHook { get; set; }
 
         private sealed class InputSlot
         {
@@ -35,8 +33,6 @@ namespace TerrariaFpsStub
             public int Width;
             public int Height;
             public float GlobalBrightness;
-            public int VisionMask;
-            public VisionOverlayCallback VisionOverlay;
             public int Generation;
         }
 
@@ -82,14 +78,12 @@ namespace TerrariaFpsStub
         private long _completedFrames;
         private long _droppedSubmissions;
         private long _consumedFrames;
-        private long _overlayErrors;
         private long _workerErrors;
 
         public long SubmittedFrames => Interlocked.Read(ref _submittedFrames);
         public long CompletedFrames => Interlocked.Read(ref _completedFrames);
         public long DroppedSubmissions => Interlocked.Read(ref _droppedSubmissions);
         public long ConsumedFrames => Interlocked.Read(ref _consumedFrames);
-        public long OverlayErrors => Interlocked.Read(ref _overlayErrors);
         public long WorkerErrors => Interlocked.Read(ref _workerErrors);
         public bool IsRunning => _isRunning;
         public bool IsShutdown => _shutdownRequested;
@@ -214,9 +208,7 @@ namespace TerrariaFpsStub
             int areaY,
             int width,
             int height,
-            float globalBrightness,
-            int visionMask = 0,
-            VisionOverlayCallback visionOverlay = null)
+            float globalBrightness)
         {
             bool shouldWake = false;
             lock (_inputLock)
@@ -245,8 +237,6 @@ namespace TerrariaFpsStub
                 slot.Width = width;
                 slot.Height = height;
                 slot.GlobalBrightness = globalBrightness;
-                slot.VisionMask = visionMask;
-                slot.VisionOverlay = visionOverlay;
                 slot.Generation = writerGen;
 
                 if (_pendingInSlot != -1 && _pendingInSlot != slotIdx)
@@ -289,9 +279,7 @@ namespace TerrariaFpsStub
             int areaY,
             int width,
             int height,
-            float globalBrightness,
-            int visionMask = 0,
-            VisionOverlayCallback visionOverlay = null)
+            float globalBrightness)
         {
             if (srcRgb == null || width <= 0 || height <= 0 || _shutdownRequested)
                 return false;
@@ -317,7 +305,7 @@ namespace TerrariaFpsStub
                 }
             }
 
-            CommitSubmit(areaX, areaY, clampedW, clampedH, globalBrightness, visionMask, visionOverlay);
+            CommitSubmit(areaX, areaY, clampedW, clampedH, globalBrightness);
             return true;
         }
 
@@ -402,7 +390,6 @@ namespace TerrariaFpsStub
             Interlocked.Exchange(ref _completedFrames, 0L);
             Interlocked.Exchange(ref _droppedSubmissions, 0L);
             Interlocked.Exchange(ref _consumedFrames, 0L);
-            Interlocked.Exchange(ref _overlayErrors, 0L);
             Interlocked.Exchange(ref _workerErrors, 0L);
         }
 
@@ -568,22 +555,13 @@ namespace TerrariaFpsStub
             if (_shutdownRequested || jobGen != Volatile.Read(ref _generation))
                 return;
 
-            int visionMask = input.VisionMask;
-            VisionOverlayCallback overlay = input.VisionOverlay;
-            if (visionMask != 0 && overlay != null)
+            Action testHook = TestBeforePublishHook;
+            if (testHook != null)
             {
-                try
-                {
-                    overlay(pixels, input.AreaX, input.AreaY, width, height, visionMask);
-                }
-                catch
-                {
-                    Interlocked.Increment(ref _overlayErrors);
-                }
+                testHook();
+                if (_shutdownRequested || jobGen != Volatile.Read(ref _generation))
+                    return;
             }
-
-            if (_shutdownRequested || jobGen != Volatile.Read(ref _generation))
-                return;
 
             int nextSeq = Interlocked.Increment(ref _sequenceCounter);
             if (nextSeq == 0)

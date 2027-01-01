@@ -59,6 +59,9 @@ namespace TerrariaFpsStub
                     domainSetup.ConfigurationFile = configPath;
                 }
 
+                // Flush default AppDomain startup logs before handing off stub.log writes to the child AppDomain.
+                StubLogger.Flush(500);
+
                 StartExitWatchdog();
 
                 AppDomain terrariaDomain = AppDomain.CreateDomain("TerrariaHostDomain", null, domainSetup);
@@ -90,8 +93,8 @@ namespace TerrariaFpsStub
                 // hosted XNA/WinForms/Steamworks can block indefinitely, leaving TerrariaFpsStub.exe
                 // alive after the game window closes (Steam then keeps showing the game as running).
                 // Ending the host process reclaims the domain, patches, pipe and timer state cleanly.
-                StubLogger.Info($"Terraria exited (exit code {exitCode}); terminating runtime host.");
                 try { bootstrap.FlushAsyncIo(500); } catch { }
+                StubLogger.Info($"Terraria exited (exit code {exitCode}); terminating runtime host.");
                 TerminateSelf(exitCode);
                 return exitCode;
             }

@@ -120,4 +120,17 @@ public sealed class ConfigServiceTests : IDisposable
         Assert.Contains("not valid json", File.ReadAllText(path + ".corrupt.bak"));
         Assert.EndsWith("fps_config.json", service.ConfigPath, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void SetChannel_CreatesMissingDirectoryAndPersistsChannel()
+    {
+        string subDir = Path.Combine(_tempDir, "nested-config");
+        using var service = new ConfigService(subDir);
+        Directory.Delete(subDir, recursive: true);
+
+        service.SetChannel(UpdateChannel.Experimental);
+
+        Assert.Equal(UpdateChannel.Experimental, service.Channel);
+        Assert.Equal("Experimental", File.ReadAllText(Path.Combine(subDir, "update-channel.txt")));
+    }
 }

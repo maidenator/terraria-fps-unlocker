@@ -57,6 +57,20 @@ public class DxvkInstallerServiceTests
         Assert.False(DxvkInstallerService.IsAllowedDownloadUri(new Uri("https://evil.example.com/dxvk-2.5.3.tar.gz")));
     }
 
+    [Theory]
+    [InlineData("1.3.4", "1.3.4")]
+    [InlineData("1.3.4-experimental.1", "1.3.4-experimental.1")]
+    [InlineData("1.3.4+abc1234", "1.3.4")]
+    [InlineData("1.3.4-experimental.1+deadbeef", "1.3.4-experimental.1")]
+    [InlineData("", "0.0.0")]
+    public void FormatUserAgentVersion_StripsBuildMetadataForValidProductInfoHeader(string raw, string expected)
+    {
+        string formatted = DxvkInstallerService.FormatUserAgentVersion(raw);
+        Assert.Equal(expected, formatted);
+        var header = new System.Net.Http.Headers.ProductInfoHeaderValue("terraria-fps-unlocker", formatted);
+        Assert.Equal(expected, header.Product?.Version);
+    }
+
     [Fact]
     public void ExtractX32D3d9FromTarGz_ExtractsValidX86D3d9AndRejectsInvalid()
     {

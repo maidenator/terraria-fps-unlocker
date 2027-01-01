@@ -11,7 +11,8 @@ namespace TerrariaFpsStub
     /// <summary>
     /// Hooks Terraria.Graphics.Light.LightingEngine.Present() to copy raw LightMap RGB floats
     /// into AsyncLightPackWorker's pre-allocated double-buffered staging slot on the main thread,
-    /// offloading PackRgb conversion and special-vision overlays onto the background worker thread.
+    /// offloading pure PackRgb float-to-ABGR conversion onto the background worker thread.
+    /// Special-vision overlays run strictly on the main thread after consuming packed pixels.
     /// Degrades gracefully to synchronous packing if any Terraria type/field is missing or faults.
     /// </summary>
     internal static class AsyncLightingHooks
@@ -42,10 +43,6 @@ namespace TerrariaFpsStub
         private static ReadLightMapDimsDelegate _readDims;
         private static CopyLightMapRgbDelegate _copyRgb;
 
-        private static int _visionMask;
-        private static GpuLightingDelegates.ApplySpecialVisionOverlayDelegate _rawVisionOverlay;
-        private static AsyncLightPackWorker.VisionOverlayCallback _cachedVisionOverlay;
-
         private static long _presentCalls;
         private static long _submitFailures;
 
@@ -59,12 +56,11 @@ namespace TerrariaFpsStub
         public static long DroppedSubmissions => _worker != null ? _worker.DroppedSubmissions : 0L;
         public static long ConsumedFrames => _worker != null ? _worker.ConsumedFrames : 0L;
         public static long SubmitFailures => Interlocked.Read(ref _submitFailures);
-        public static long OverlayErrors => _worker != null ? _worker.OverlayErrors : 0L;
         public static long WorkerErrors => _worker != null ? _worker.WorkerErrors : 0L;
 
         public static string GetDiagnosticState()
         {
-            return $"installed={_installed} faulted={_faulted} active={IsActive} present={PresentCalls} submitted={SubmittedFrames} completed={CompletedFrames} dropped={DroppedSubmissions} consumed={ConsumedFrames} submitFail={SubmitFailures} overlayErr={OverlayErrors} workerErr={WorkerErrors}";
+            return $"installed={_installed} faulted={_faulted} active={IsActive} present={PresentCalls} submitted={SubmittedFrames} completed={CompletedFrames} dropped={DroppedSubmissions} consumed={ConsumedFrames} submitFail={SubmitFailures} workerErr={WorkerErrors}";
         }
 
         public static void ResetStats()
@@ -116,18 +112,6 @@ namespace TerrariaFpsStub
                 _worker = null;
                 StubLogger.Error("AsyncLight: failed to install async LightMap worker; falling back to synchronous packing.", ex);
             }
-        }
-
-        public static void NotifySpecialVision(int visionMask, GpuLightingDelegates.ApplySpecialVisionOverlayDelegate overlay)
-        {
-            if (!ReferenceEquals(_rawVisionOverlay, overlay))
-            {
-                _rawVisionOverlay = overlay;
-                _cachedVisionOverlay = overlay != null
-                    ? new AsyncLightPackWorker.VisionOverlayCallback(overlay.Invoke)
-                    : null;
-            }
-            Volatile.Write(ref _visionMask, visionMask);
         }
 
         public static bool TrySubmitCurrent()
@@ -238,9 +222,7 @@ namespace TerrariaFpsStub
                     return false;
                 }
 
-                int mask = Volatile.Read(ref _visionMask);
-                AsyncLightPackWorker.VisionOverlayCallback overlay = mask != 0 ? _cachedVisionOverlay : null;
-                worker.CommitSubmit(areaX, areaY, copiedW, copiedH, brightness, mask, overlay);
+                worker.CommitSubmit(areaX, areaY, copiedW, copiedH, brightness);
                 return true;
             }
             catch

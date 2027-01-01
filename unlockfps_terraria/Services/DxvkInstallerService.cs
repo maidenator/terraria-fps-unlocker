@@ -217,7 +217,7 @@ internal sealed class DxvkInstallerService
                 throw new InvalidDataException($"Refusing to download from unexpected host '{current.Host}'.");
 
             using var req = new HttpRequestMessage(HttpMethod.Get, current);
-            req.Headers.UserAgent.Add(new ProductInfoHeaderValue("terraria-fps-unlocker", AppVersion.Display));
+            req.Headers.UserAgent.Add(new ProductInfoHeaderValue("terraria-fps-unlocker", FormatUserAgentVersion(AppVersion.Display)));
             if (current.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase))
             {
                 req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
@@ -244,6 +244,15 @@ internal sealed class DxvkInstallerService
         }
 
         throw new InvalidDataException("Too many redirects while downloading DXVK.");
+    }
+
+    internal static string FormatUserAgentVersion(string displayVersion)
+    {
+        if (string.IsNullOrWhiteSpace(displayVersion)) return "0.0.0";
+        int plus = displayVersion.IndexOf('+');
+        string clean = plus >= 0 ? displayVersion[..plus] : displayVersion;
+        clean = clean.Trim();
+        return string.IsNullOrEmpty(clean) ? "0.0.0" : clean;
     }
 
     internal static bool IsAllowedDownloadUri(Uri uri)

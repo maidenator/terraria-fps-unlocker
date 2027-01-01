@@ -1,5 +1,6 @@
 #nullable disable
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Text;
@@ -53,7 +54,8 @@ namespace TerrariaFpsStub
                         using (var writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, true) { AutoFlush = true })
                         {
                             var readTask = reader.ReadLineAsync();
-                            long lastTelemetryTick = Environment.TickCount;
+                            long telemetryIntervalTicks = Stopwatch.Frequency / 4; // 250 ms
+                            long lastTelemetryStamp = Stopwatch.GetTimestamp();
 
                             while (!token.IsCancellationRequested && pipe.IsConnected)
                             {
@@ -73,10 +75,10 @@ namespace TerrariaFpsStub
                                     readTask = reader.ReadLineAsync();
                                 }
 
-                                int now = Environment.TickCount;
-                                if (unchecked(now - lastTelemetryTick) >= 250)
+                                long now = Stopwatch.GetTimestamp();
+                                if (now - lastTelemetryStamp >= telemetryIntervalTicks)
                                 {
-                                    lastTelemetryTick = now;
+                                    lastTelemetryStamp = now;
                                     string telemetry = BuildTelemetryLine();
                                     writer.WriteLine(telemetry);
                                 }
