@@ -116,6 +116,16 @@ dotnet test terraria-fps-unlocker.sln -c Release
 
 ---
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). *(Enrollment in progress — once active, official Windows release binaries will be Authenticode-signed automatically via GitHub Actions.)*
+
+- **What is signed:** Only official release executables (`unlockfps_terraria_v<version>.exe` and `unlockfps_terraria.exe`) built automatically by GitHub Actions from tagged commits in this repository. Local/development builds and third-party files are never submitted or signed.
+- **Team roles:** Committers, Reviewers, and Approvers: `@maidenator` (protected by GitHub and SignPath MFA).
+- **Privacy & security:** This application does not collect telemetry, send user data, or modify Terraria's files on disk. Downloads can always be verified against the `SHA256SUMS.txt` published alongside each release.
+
+---
+
 ## Credits
 
 - [High FPS Support (tModLoader)](https://steamcommunity.com/sharedfiles/filedetails/?id=3119712528) — original tModLoader mod inspiration.
