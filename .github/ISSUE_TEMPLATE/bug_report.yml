@@ -1,0 +1,103 @@
+name: Bug Report
+description: Report a crash, visual glitch, stutter, or launcher issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill out the details below so we can reproduce and fix it quickly.
+        *(Note: tModLoader is not supported — only Vanilla Terraria on Windows.)*
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly (crash, flickering, low FPS, Alt+Tab issue, launcher error, etc.).
+      placeholder: "Example: Trees and tall grass flicker around sunset when Performance tweaks is enabled."
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: How can we trigger this in-game?
+      placeholder: |
+        1. Launch Terraria with Performance tweaks enabled
+        2. Load a world and wait for sunset
+        3. Walk across surface grass
+    validations:
+      required: true
+
+  - type: input
+    id: unlocker-version
+    attributes:
+      label: Terraria FPS Unlocker version
+      placeholder: "e.g. v1.3.4"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: terraria-edition
+    attributes:
+      label: Terraria edition & version
+      options:
+        - Steam (1.4.6.2)
+        - GOG (1.4.6.2)
+        - Other (specify in description)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: lighting-mode
+    attributes:
+      label: In-game Lighting mode
+      options:
+        - Color
+        - White
+        - Retro
+        - Trippy
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: display-mode
+    attributes:
+      label: Display mode
+      options:
+        - Borderless Window
+        - Fullscreen
+        - Windowed
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: launcher-options
+    attributes:
+      label: Launcher options enabled
+      options:
+        - label: Performance tweaks
+        - label: DXVK (Vulkan)
+        - label: VSync unchecked (off)
+        - label: Uncapped FPS
+        - label: Custom Resolution
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Launcher Diagnostics
+      description: In the launcher, click **Options → Copy Diagnostics** and paste the output here.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs-media
+    attributes:
+      label: Stub Log & Screenshots (optional)
+      description: |
+        If Terraria crashed or misbehaved, open **Options → Open Stub Log** (`%LocalAppData%\TerrariaFpsUnlocker\stub.log`) and drag-and-drop `stub.log` here, along with any screenshots or short clips.
+    validations:
+      required: false
