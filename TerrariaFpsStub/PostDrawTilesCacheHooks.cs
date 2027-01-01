@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using Label = System.Reflection.Emit.Label;
 
 #nullable disable
 
@@ -15,6 +16,10 @@ namespace TerrariaFpsStub
     /// Covers swaying grass, vines, trees, banners, multi-tiles, pylons, trophies, and unshaded
     /// nature passes while automatically bypassing caching whenever custom shaders (painted nature,
     /// dyed display dolls/hat racks), tile/tile2 target commits, or >8192 sprites occur.
+    ///
+    /// While the sun is low, NextNatureRenderer draws trees, grass and sunflowers through
+    /// Main.spriteBuffer (DrawWithLitNatureShader) instead of SpriteBatch. The queue capture cannot
+    /// see those draws, so such a pass is never cached; replaying it would drop the foliage.
     /// </summary>
     internal static class PostDrawTilesCacheHooks
     {
@@ -173,6 +178,15 @@ namespace TerrariaFpsStub
                     return;
                 }
 
+                // Without this hook a lit-shader pass would be cached with its foliage missing.
+                MethodInfo drawLitNature = terrariaAsm.GetType("Terraria.GameContent.Drawing.NextNatureRenderer", false)
+                    ?.GetMethod("DrawWithLitNatureShader", InstAny);
+                if (drawLitNature == null)
+                {
+                    StubLogger.Warn("PostDrawCache: NextNatureRenderer.DrawWithLitNatureShader not found; skipped.");
+                    return;
+                }
+
                 _readFrameState = BuildReadFrameState(mainType);
                 _readQueueState = BuildReadQueueState(mainType, sbField, queueField, texField, countField, sortModeField, effectField);
                 _replayBatch = BuildReplayBatch(mainType, sbField, queueField, texField, countField);
@@ -187,6 +201,11 @@ namespace TerrariaFpsStub
                 Type texElem = texField.FieldType.GetElementType();
                 bool gpuReady = GpuSpriteVertexCache.EnsureInitialized(mainType, sbField, queueField, texField);
                 _nonSolidSlot = new LayerSlot(spriteElem, texElem, gpuReady);
+
+                // Patched first: if this fails, no caching hook is left active without it.
+                harmony.Patch(
+                    drawLitNature,
+                    prefix: new HarmonyMethod(typeof(PostDrawTilesCacheHooks), nameof(DrawWithLitNatureShaderPrefix)));
 
                 harmony.Patch(
                     postDraw,
@@ -278,6 +297,12 @@ namespace TerrariaFpsStub
                 _activeSlot = null;
                 return true;
             }
+        }
+
+        /// <summary>The lit nature shader draws outside SpriteBatch, so this pass cannot be replayed.</summary>
+        private static void DrawWithLitNatureShaderPrefix()
+        {
+            if (_inPostDraw) _captureAborted = true;
         }
 
         private static void SpriteBatchEndPrefix()
