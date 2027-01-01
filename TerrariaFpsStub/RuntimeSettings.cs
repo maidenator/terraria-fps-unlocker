@@ -100,7 +100,7 @@ namespace TerrariaFpsStub
             string line = $"[{DateTime.Now:HH:mm:ss.fff}] [{level}] {message}{Environment.NewLine}";
             try
             {
-                AsyncIoWriter.Shared.TryEnqueueAppend(path, line);
+                AsyncIoWriter.Shared.TryEnqueueAppend(path, line, null, LogMutexName);
             }
             catch
             {

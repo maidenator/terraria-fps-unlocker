@@ -38,6 +38,7 @@ internal sealed class MainForm : Form
     private bool _suppressUiEvents;
     private bool _allowClose;
     private bool _trayHintShown;
+    private bool _attachedViaIpc;
     private string? _lastShownSaveError;
 
     public MainForm(
@@ -317,7 +318,7 @@ internal sealed class MainForm : Form
         }
     }
 
-    private bool CanInstall() => _processService.State == GameRunState.Idle && !ProcessService.IsVanillaTerrariaAlreadyRunning();
+    private bool CanInstall() => _processService.State == GameRunState.Idle && !_attachedViaIpc && !ProcessService.IsVanillaTerrariaAlreadyRunning();
 
     private void OfferPendingUpdate()
     {
@@ -519,7 +520,7 @@ internal sealed class MainForm : Form
             return;
         }
 
-        if (_processService.State == GameRunState.Launching)
+        if (_processService.State == GameRunState.Launching || _attachedViaIpc)
         {
             return;
         }
@@ -593,24 +594,19 @@ internal sealed class MainForm : Form
     {
         BeginInvokeSafe(() =>
         {
+            _attachedViaIpc = false;
             switch (state)
             {
                 case GameRunState.Idle:
-                    _btnStart.Text = "Start Game";
-                    _btnStart.Enabled = true;
-                    _trayStartItem.Text = "Start Game";
-                    _stopGameItem.Enabled = false;
-                    _trayStopItem.Enabled = false;
-                    _statusDot.BackColor = Color.Gray;
-                    _lblStatus.Text = "Idle — Ready to launch Terraria";
+                    ApplyIdleUi();
                     if (!_configService.Config.AutoClose) BeginInvokeSafe(OfferPendingUpdate);
-                    _notifyIcon.Text = "Terraria FPS Unlocker (Idle)";
                     break;
 
                 case GameRunState.Launching:
                     _btnStart.Text = "Launching Terraria...";
                     _btnStart.Enabled = false;
                     _trayStartItem.Text = "Launching...";
+                    _trayStartItem.Enabled = false;
                     _stopGameItem.Enabled = true;
                     _trayStopItem.Enabled = true;
                     _statusDot.BackColor = Color.DodgerBlue;
@@ -622,6 +618,7 @@ internal sealed class MainForm : Form
                     _btnStart.Text = "Terraria Running (Focus Window)";
                     _btnStart.Enabled = true;
                     _trayStartItem.Text = "Focus Terraria";
+                    _trayStartItem.Enabled = true;
                     _stopGameItem.Enabled = true;
                     _trayStopItem.Enabled = true;
                     _statusDot.BackColor = Color.ForestGreen;
@@ -632,13 +629,46 @@ internal sealed class MainForm : Form
         });
     }
 
+    private void ApplyIdleUi()
+    {
+        _btnStart.Text = "Start Game";
+        _btnStart.Enabled = true;
+        _trayStartItem.Text = "Start Game";
+        _trayStartItem.Enabled = true;
+        _stopGameItem.Enabled = false;
+        _trayStopItem.Enabled = false;
+        _statusDot.BackColor = Color.Gray;
+        _lblStatus.Text = "Idle — Ready to launch Terraria";
+        _notifyIcon.Text = "Terraria FPS Unlocker (Idle)";
+    }
+
     private void OnTelemetryUpdated(TelemetrySnapshot telemetry)
     {
         BeginInvokeSafe(() =>
         {
-            if (_processService.State == GameRunState.Idle) return;
+            if (_processService.State == GameRunState.Idle)
+            {
+                if (!telemetry.IsConnected)
+                {
+                    if (_attachedViaIpc)
+                    {
+                        _attachedViaIpc = false;
+                        ApplyIdleUi();
+                        if (!_configService.Config.AutoClose) BeginInvokeSafe(OfferPendingUpdate);
+                    }
+                    return;
+                }
 
-            if (!telemetry.IsConnected)
+                if (!_attachedViaIpc)
+                {
+                    _attachedViaIpc = true;
+                    _btnStart.Text = "Terraria Running (Attached)";
+                    _btnStart.Enabled = false;
+                    _trayStartItem.Text = "Terraria Running (Attached)";
+                    _trayStartItem.Enabled = false;
+                }
+            }
+            else if (!telemetry.IsConnected)
             {
                 _statusDot.BackColor = Color.DodgerBlue;
                 _lblStatus.Text = "Running — Connecting IPC...";

@@ -34,5 +34,5 @@ jobs:
         shell: pwsh
         run: |
           [xml]$props = Get-Content -Raw Directory.Build.props
-          $version = $props.Project.PropertyGroup.Version
+          $version = ($props.Project.PropertyGroup.Version -split '[-+]')[0]
           dotnet test terraria-fps-unlocker.sln -c Release --no-restore "-p:Version=$version-experimental.1"

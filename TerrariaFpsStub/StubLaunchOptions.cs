@@ -17,6 +17,7 @@ namespace TerrariaFpsStub
         public int DurationSeconds = 25;
         public string LightingMode;
         public bool TriggerChaos;
+        public bool HideUi;
         public string OutputDir;
         public string Tag;
 
@@ -26,6 +27,7 @@ namespace TerrariaFpsStub
             string m = mode.Trim();
             return string.Equals(m, "idle", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(m, "walk", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(m, "walk-straight", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(m, "minecart", StringComparison.OrdinalIgnoreCase);
         }
 
@@ -33,7 +35,7 @@ namespace TerrariaFpsStub
         {
             if (string.IsNullOrWhiteSpace(mode)) return "minecart";
             string m = mode.Trim().ToLowerInvariant();
-            if (m == "idle" || m == "walk" || m == "minecart") return m;
+            if (m == "idle" || m == "walk" || m == "walk-straight" || m == "minecart") return m;
             return "minecart";
         }
     }
@@ -235,6 +237,10 @@ namespace TerrariaFpsStub
                         break;
                     case "--bench-chaos":
                         EnsureBench(opts).TriggerChaos = v == "1";
+                        i++;
+                        break;
+                    case "--bench-hide-ui":
+                        EnsureBench(opts).HideUi = v == "1";
                         i++;
                         break;
                     case "--bench-out":

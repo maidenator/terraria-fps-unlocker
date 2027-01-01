@@ -304,10 +304,20 @@ public sealed class ProcessService : IDisposable
 
     internal static bool IsVanillaTerrariaAlreadyRunning()
     {
+        return HasProcessByName("Terraria") || HasProcessByName("TerrariaFpsStub");
+    }
+
+    private static bool HasProcessByName(string processName)
+    {
         try
         {
-            return Process.GetProcessesByName("Terraria").Length > 0
-                   || Process.GetProcessesByName("TerrariaFpsStub").Length > 0;
+            Process[] processes = Process.GetProcessesByName(processName);
+            bool any = processes.Length > 0;
+            foreach (Process p in processes)
+            {
+                try { p.Dispose(); } catch { }
+            }
+            return any;
         }
         catch
         {

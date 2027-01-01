@@ -289,6 +289,106 @@ namespace TerrariaFpsUnlocker.Tests
             HudRefreshHooks.BeginFrame(++now);
             game.DrawInventory(false);
             Assert.Equal(0f, Game.reforgeScale);
+
+            // Verify UI-scale hit zones for _bars, _buffs (expanded 4th row), and _info (scaled width).
+            settings.UiFps = 30;
+            Game.playerInventory = false;
+            Game.screenWidth = 1920;
+            Game.UIScale = 1.5f; // scaledWidth = 1280
+            now += Stopwatch.Frequency;
+
+            // Outside all hit zones at UIScale 1.5 (x=600, y=400): _bars, _buffs, _info all replay on 2nd frame.
+            Game.mouseX = 600;
+            Game.mouseY = 400;
+            void DrawAllHud()
+            {
+                HudRefreshHooks.BeginFrame(++now);
+                b.spriteQueueCount = 0;
+                Game.ResourceSetsManager.Draw();
+                game.DrawInterface_Resources_Buffs();
+                game.DrawInfoAccs();
+            }
+
+            int beforeCalls = Game.Calls;
+            DrawAllHud(); // fresh capture (+3 calls)
+            DrawAllHud(); // all 3 replayed (+0 calls)
+            Assert.Equal(beforeCalls + 3, Game.Calls);
+
+            // Hovering over _info at UIScale 1.5: x=960 >= 1280 - 360 (920), even though 960 < 1920 - 360!
+            Game.mouseX = 960;
+            Game.mouseY = 400;
+            beforeCalls = Game.Calls;
+            HudRefreshHooks.BeginFrame(++now);
+            b.spriteQueueCount = 0;
+            game.DrawInfoAccs();
+            HudRefreshHooks.BeginFrame(++now);
+            b.spriteQueueCount = 0;
+            game.DrawInfoAccs();
+            Assert.Equal(beforeCalls + 2, Game.Calls); // bypassed replay on both frames
+
+            // Hovering over _bars hearts (top-right at UIScale 1.5: x=1000 >= 1280 - 420, y=50 < 150)
+            Game.mouseX = 1000;
+            Game.mouseY = 50;
+            beforeCalls = Game.Calls;
+            HudRefreshHooks.BeginFrame(++now);
+            b.spriteQueueCount = 0;
+            Game.ResourceSetsManager.Draw();
+            HudRefreshHooks.BeginFrame(++now);
+            b.spriteQueueCount = 0;
+            Game.ResourceSetsManager.Draw();
+            Assert.Equal(beforeCalls + 2, Game.Calls);
+
+            // Hovering over 4th buff row (expanded height: x=100 < 480, y=300 < 340)
+            Game.mouseX = 100;
+            Game.mouseY = 300;
+            beforeCalls = Game.Calls;
+            HudRefreshHooks.BeginFrame(++now);
+            b.spriteQueueCount = 0;
+            game.DrawInterface_Resources_Buffs();
+            HudRefreshHooks.BeginFrame(++now);
+            b.spriteQueueCount = 0;
+            game.DrawInterface_Resources_Buffs();
+            Assert.Equal(beforeCalls + 2, Game.Calls);
+        }
+
+        private sealed class PartialFailGame
+        {
+            public static Batch spriteBatch = new();
+            public static Resources ResourceSetsManager = new();
+            public static int screenWidth = 1920, screenHeight = 1080, mouseX = 900, mouseY = 400;
+            public static float UIScale { get; set; } = 1;
+            public static bool playerInventory = false, ingameOptionsWindow = false, inFancyUI = false, hideUI = false, mapFullscreen = false, drawingPlayerChat = false;
+            public static bool remixWorldGen = false, dayTime = true, LogoT;
+            public float logoScaleSpeed;
+            public float[] menuItemScale = new float[1];
+            public int textBlinkerCount;
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public void DrawMenu(bool hover)
+            {
+                if (remixWorldGen) logoScaleSpeed--; else logoScaleSpeed++;
+                if (dayTime) LogoT = true;
+                if (hover) menuItemScale[0] += 0.02f; else menuItemScale[0] -= 0.02f;
+                if (hover) textBlinkerCount++;
+                if (remixWorldGen) textBlinkerCount++;
+                if (!dayTime) textBlinkerCount++;
+                if (!LogoT) textBlinkerCount++;
+            }
+            // Deliberately invalid DrawInventory (missing expected armor/crafting/reforge scales) -> triggers partial failure after DrawMenu patched.
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public void DrawInventory(bool hover) { }
+        }
+
+        [Fact]
+        public void Install_PartialFailure_RollsBackEarlierHarmonyPatches()
+        {
+            var harmony = new Harmony("test.hud.rollback");
+            var settings = new RuntimeSettings { UiFps = 30 };
+
+            Assert.False(HudRefreshHooks.Install(harmony, typeof(PartialFailGame), settings));
+
+            var drawMenu = AccessTools.Method(typeof(PartialFailGame), nameof(PartialFailGame.DrawMenu));
+            var patches = Harmony.GetPatchInfo(drawMenu);
+            Assert.True(patches == null || patches.Transpilers.Count == 0);
         }
     }
 }

@@ -57,7 +57,10 @@ if (-not (Test-Path $stubExe)) {
 }
 
 if (-not $NoRestoreWorld) {
-    $srcWorld = Join-Path $repoRoot "out\benchmark-world\$World.wld"
+    $srcWorld = Join-Path $repoRoot "benchmark-world\$World.wld"
+    if (-not (Test-Path $srcWorld)) {
+        $srcWorld = Join-Path $repoRoot "out\benchmark-world\$World.wld"
+    }
     $dstWorldsDir = Join-Path $env:USERPROFILE "Documents\My Games\Terraria\Worlds"
     $dstWorld = Join-Path $dstWorldsDir "$World.wld"
     if (Test-Path $srcWorld) {

@@ -18,6 +18,7 @@ namespace TerrariaFpsStub
         public bool Append;
         public bool CreateHeaderIfMissing;
         public string Header;
+        public string MutexName;
     }
 
     /// <summary>
@@ -67,6 +68,8 @@ namespace TerrariaFpsStub
         private int _workEventDisposed;
 
         private Thread _writerThread;
+        private string _cachedMutexName;
+        private Mutex _cachedMutex;
 
         public static AsyncIoWriter Shared
         {
@@ -184,7 +187,7 @@ namespace TerrariaFpsStub
         /// it is written once when the target file does not yet exist or is empty.
         /// Returns false without blocking if the ring buffer is full or the writer is shut down.
         /// </summary>
-        public bool TryEnqueueAppend(string path, string text, string headerIfNew = null)
+        public bool TryEnqueueAppend(string path, string text, string headerIfNew = null, string mutexName = null)
         {
             if (string.IsNullOrWhiteSpace(path)) return false;
             bool hasHeader = !string.IsNullOrEmpty(headerIfNew);
@@ -196,7 +199,8 @@ namespace TerrariaFpsStub
                 Content = text ?? string.Empty,
                 Append = true,
                 CreateHeaderIfMissing = hasHeader,
-                Header = hasHeader ? headerIfNew : null
+                Header = hasHeader ? headerIfNew : null,
+                MutexName = mutexName
             };
             return TryEnqueue(ref record);
         }
@@ -445,6 +449,7 @@ namespace TerrariaFpsStub
             }
             finally
             {
+                DisposeCachedMutex();
                 Volatile.Write(ref _writerExited, 1);
                 Thread.MemoryBarrier();
                 NotifyFlushWaiters();
@@ -527,16 +532,17 @@ namespace TerrariaFpsStub
                     continue;
                 }
 
-                // Coalesce consecutive append records targeting the same file path into one StreamWriter.
+                // Coalesce consecutive append records targeting the same file path and lock into one StreamWriter.
                 int runEnd = i + 1;
                 while (runEnd < count &&
                        _drainBatch[runEnd].Append &&
-                       string.Equals(_drainBatch[runEnd].Path, first.Path, StringComparison.OrdinalIgnoreCase))
+                       string.Equals(_drainBatch[runEnd].Path, first.Path, StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(_drainBatch[runEnd].MutexName, first.MutexName, StringComparison.Ordinal))
                 {
                     runEnd++;
                 }
 
-                WriteAppendRun(first.Path, i, runEnd);
+                WriteAppendRun(first.Path, i, runEnd, first.MutexName);
                 for (int k = i; k < runEnd; k++)
                 {
                     _drainBatch[k] = default(IoRecord);
@@ -545,11 +551,56 @@ namespace TerrariaFpsStub
             }
         }
 
-        private void WriteAppendRun(string path, int start, int end)
+        private Mutex GetOrCreateMutex(string mutexName)
+        {
+            if (string.IsNullOrEmpty(mutexName)) return null;
+            if (_cachedMutex != null && string.Equals(_cachedMutexName, mutexName, StringComparison.Ordinal))
+                return _cachedMutex;
+
+            DisposeCachedMutex();
+            _cachedMutex = new Mutex(false, mutexName);
+            _cachedMutexName = mutexName;
+            return _cachedMutex;
+        }
+
+        private void DisposeCachedMutex()
+        {
+            if (_cachedMutex != null)
+            {
+                try { _cachedMutex.Dispose(); } catch { }
+                _cachedMutex = null;
+                _cachedMutexName = null;
+            }
+        }
+
+        private void WriteAppendRun(string path, int start, int end, string mutexName)
         {
             int runCount = end - start;
+            Mutex mutex = null;
+            bool lockHeld = false;
             try
             {
+                if (!string.IsNullOrEmpty(mutexName))
+                {
+                    mutex = GetOrCreateMutex(mutexName);
+                    if (mutex != null)
+                    {
+                        try
+                        {
+                            lockHeld = mutex.WaitOne(1000);
+                        }
+                        catch (AbandonedMutexException)
+                        {
+                            lockHeld = true;
+                        }
+                        if (!lockHeld)
+                        {
+                            Interlocked.Add(ref _writeErrors, runCount);
+                            return;
+                        }
+                    }
+                }
+
                 EnsureParentDirectory(path);
 
                 using (var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, StreamBufferSize))
@@ -583,6 +634,13 @@ namespace TerrariaFpsStub
             catch
             {
                 Interlocked.Add(ref _writeErrors, runCount);
+            }
+            finally
+            {
+                if (lockHeld && mutex != null)
+                {
+                    try { mutex.ReleaseMutex(); } catch { }
+                }
             }
         }
 

@@ -151,7 +151,7 @@ public class AsyncLightPackWorkerTests
         uint expectedRed = GpuLightingMath.PackRgb(1f, 0f, 0f, 1f);
         Assert.Equal(expectedRed, buf1[0]);
 
-        // Frame 2: pure green, paused mid-worker via overlay gate
+        // Frame 2: pure green, paused mid-worker via test hook
         using var workerEntered = new ManualResetEventSlim(false);
         using var allowFinish = new ManualResetEventSlim(false);
 
@@ -163,14 +163,12 @@ public class AsyncLightPackWorkerTests
             greenRgb[i * 3 + 2] = 0f;
         }
 
-        Assert.True(worker.SubmitRawRgb(
-            greenRgb, 3, 4, 4, 4, 1f,
-            visionMask: GpuLightingMath.VisionSpelunker,
-            visionOverlay: (px, ax, ay, w, h, mask) =>
-            {
-                workerEntered.Set();
-                allowFinish.Wait(2000);
-            }));
+        worker.TestBeforePublishHook = () =>
+        {
+            workerEntered.Set();
+            allowFinish.Wait(2000);
+        };
+        Assert.True(worker.SubmitRawRgb(greenRgb, 3, 4, 4, 4, 1f));
 
         Assert.True(workerEntered.Wait(2000));
 
@@ -180,6 +178,7 @@ public class AsyncLightPackWorkerTests
         for (int i = 0; i < 16; i++)
             Assert.Equal(expectedRed, buf1[i]);
 
+        worker.TestBeforePublishHook = null;
         allowFinish.Set();
 
         // Now Frame 2 completes and publishes into a distinct output buffer
@@ -295,64 +294,33 @@ public class AsyncLightPackWorkerTests
     }
 
     [Fact]
-    public void SpecialVisionOverlay_RunsOnWorkerThread_RespectsMask_AndSurvivesExceptions()
+    public void Worker_ProducesCleanPackedPixels_SoMainThreadVisionOverlayDoesNotPolluteBuffer()
     {
         using var worker = new AsyncLightPackWorker(initialCapacityCells: 64);
 
-        int mainThreadId = Environment.CurrentManagedThreadId;
-        int overlayThreadId = -1;
-        string? overlayThreadName = null;
-        int overlayMaskSeen = 0;
-        int overlayCalls = 0;
-
         var darkRgb = new float[4 * 4 * 3]; // all zeros -> 0xFF000000
-
-        // 1. Mask == 0 must skip overlay completely
-        Assert.True(worker.SubmitRawRgb(
-            darkRgb, 0, 0, 4, 4, 1f,
-            visionMask: 0,
-            visionOverlay: (px, ax, ay, w, h, mask) => Interlocked.Increment(ref overlayCalls)));
+        Assert.True(worker.SubmitRawRgb(darkRgb, 100, 200, 4, 4, 1f));
 
         int seq = 0;
-        Assert.True(WaitForConsume(worker, ref seq, out uint[] darkPixels, out _, out _, out _, out _));
-        Assert.Equal(0, Volatile.Read(ref overlayCalls));
-        Assert.Equal(0xFF000000u, darkPixels[0]);
+        Assert.True(WaitForConsume(worker, ref seq, out uint[] packedPixels, out int ax, out int ay, out int w, out int h));
+        Assert.Equal(100, ax);
+        Assert.Equal(200, ay);
+        Assert.Equal(4, w);
+        Assert.Equal(4, h);
+        Assert.Equal(0xFF000000u, packedPixels[0]);
 
-        // 2. Non-zero mask runs overlay on the dedicated worker thread and mutates pixels before publish
-        Assert.True(worker.SubmitRawRgb(
-            darkRgb, 100, 200, 4, 4, 1f,
-            visionMask: GpuLightingMath.VisionSpelunker | GpuLightingMath.VisionDangerSense,
-            visionOverlay: (px, ax, ay, w, h, mask) =>
-            {
-                overlayThreadId = Environment.CurrentManagedThreadId;
-                overlayThreadName = Thread.CurrentThread.Name;
-                overlayMaskSeen = mask;
-                Interlocked.Increment(ref overlayCalls);
-                px[0] = GpuLightingMath.MergeMinRgb(px[0], 200u, 170u, 50u);
-            }));
+        // Main thread copies packed pixels before applying special-vision overlay so worker buffer remains pure
+        var overlayCopy = new uint[w * h];
+        Buffer.BlockCopy(packedPixels, 0, overlayCopy, 0, w * h * sizeof(uint));
+        overlayCopy[0] = GpuLightingMath.MergeMinRgb(overlayCopy[0], 200u, 170u, 50u);
 
-        Assert.True(WaitForConsume(worker, ref seq, out uint[] boostedPixels, out _, out _, out _, out _));
-        Assert.Equal(1, Volatile.Read(ref overlayCalls));
-        Assert.NotEqual(mainThreadId, overlayThreadId);
-        Assert.Equal("TerrariaFpsStub.LightPack", overlayThreadName);
-        Assert.Equal(GpuLightingMath.VisionSpelunker | GpuLightingMath.VisionDangerSense, overlayMaskSeen);
-        Assert.Equal(GpuLightingMath.MergeMinRgb(0xFF000000u, 200u, 170u, 50u), boostedPixels[0]);
+        Assert.Equal(GpuLightingMath.MergeMinRgb(0xFF000000u, 200u, 170u, 50u), overlayCopy[0]);
 
-        // 3. Throwing overlay must not kill the worker thread; packed pixels still publish and later frames succeed
-        Assert.True(worker.SubmitRawRgb(
-            darkRgb, 1, 1, 4, 4, 1f,
-            visionMask: GpuLightingMath.VisionBiomeSight,
-            visionOverlay: (px, ax, ay, w, h, mask) => throw new InvalidOperationException("simulated overlay failure")));
-
-        Assert.True(WaitForConsume(worker, ref seq, out _, out _, out _, out _, out _));
-        Assert.Equal(1, worker.OverlayErrors);
-        Assert.True(worker.IsRunning);
-
-        var whiteRgb = new float[4 * 4 * 3];
-        for (int i = 0; i < whiteRgb.Length; i++) whiteRgb[i] = 1f;
-        Assert.True(worker.SubmitRawRgb(whiteRgb, 2, 2, 4, 4, 1f));
-        Assert.True(WaitForConsume(worker, ref seq, out uint[] recoveredPixels, out _, out _, out _, out _));
-        Assert.Equal(0xFFFFFFFFu, recoveredPixels[0]);
+        // Re-reading via seq = 0 (e.g. when special vision turns off) returns the unmutated clean buffer
+        int resetSeq = 0;
+        Assert.True(worker.TryConsumePacked(ref resetSeq, out uint[] rereadPixels, out _, out _, out _, out _));
+        Assert.Same(packedPixels, rereadPixels);
+        Assert.Equal(0xFF000000u, rereadPixels[0]);
     }
 
     [Fact]
@@ -371,17 +339,16 @@ public class AsyncLightPackWorkerTests
         using var inFlight = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
 
-        Assert.True(worker.SubmitRawRgb(
-            rgb, 2, 2, 4, 4, 1f,
-            visionMask: GpuLightingMath.VisionSpelunker,
-            visionOverlay: (px, ax, ay, w, h, mask) =>
-            {
-                inFlight.Set();
-                release.Wait(2000);
-            }));
+        worker.TestBeforePublishHook = () =>
+        {
+            inFlight.Set();
+            release.Wait(2000);
+        };
+        Assert.True(worker.SubmitRawRgb(rgb, 2, 2, 4, 4, 1f));
 
         Assert.True(inFlight.Wait(2000));
         worker.Reset();
+        worker.TestBeforePublishHook = null;
         release.Set();
 
         // Give worker a moment to finish discarding the stale in-flight frame

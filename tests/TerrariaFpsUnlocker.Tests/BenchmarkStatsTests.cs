@@ -95,4 +95,29 @@ public class BenchmarkStatsTests
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
         }
     }
+
+    [Fact]
+    public void BenchLaunchOptions_SupportsWalkStraightAndHideUi()
+    {
+        Assert.True(BenchLaunchOptions.IsValidMode("walk-straight"));
+        Assert.True(BenchLaunchOptions.IsValidMode("WALK-STRAIGHT"));
+        Assert.Equal("walk-straight", BenchLaunchOptions.NormalizeMode("  WALK-STRAIGHT "));
+
+        StubLaunchOptions parsed = StubLaunchOptions.Parse(new[]
+        {
+            "--bench", "walk-straight",
+            "--bench-chaos", "1",
+            "--bench-hide-ui", "1",
+            "--bench-warmup", "4",
+            "--bench-duration", "20"
+        });
+
+        Assert.NotNull(parsed.Bench);
+        Assert.True(parsed.Bench!.Enabled);
+        Assert.Equal("walk-straight", parsed.Bench.Mode);
+        Assert.True(parsed.Bench.TriggerChaos);
+        Assert.True(parsed.Bench.HideUi);
+        Assert.Equal(4, parsed.Bench.WarmupSeconds);
+        Assert.Equal(20, parsed.Bench.DurationSeconds);
+    }
 }

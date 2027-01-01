@@ -25,6 +25,7 @@ Check **Performance tweaks** on the main window (restart Terraria to apply) to e
 - **World Redraw Spreading:** Spreads heavy block and wall redraws across frames (default: 4 frames) to smooth out 1% lows while running, flying, or riding Minecarts.
 
 Always-on optimizations (active automatically):
+- **Background Lighting & Disk I/O** *(New in v1.3.4)*: Moves lighting preparation and log/profiler writes onto background threads and adapts Terraria's parallel lighting threads to your CPU core count for higher average FPS and smoother 1% lows.
 - **15 Hz Lighting Cadence** *(Color lighting mode)*: Keeps lighting updates at Terraria's standard 15 Hz rate instead of scaling up with FPS.
 - **Underworld Ash Wood Fix:** Batches Ash Wood trees and glowing Ash Vines to eliminate severe draw-call drops in Hell.
 - **Unused Screen Pass Skipping:** Skips surface sunlight passes when underground, in Caverns, or in Hell, and removes redundant full-screen copies when no screen filters are active.
@@ -64,6 +65,18 @@ For **AMD and Intel** GPUs where Windows' Direct3D 9 driver overhead limits FPS,
 5. Click **Start Game**.
 
 > **Recommended in-game settings:** Set **Lighting** to **Color** (required for Hardware-Accelerated Lighting and 15 Hz lighting cadence) and keep **Frame Skip** set to **Off**.
+
+---
+
+## Benchmark World
+
+Want to test your own FPS before and after enabling the unlocker? A heavy stress-test world for Terraria **1.4.6.2** is included in [`benchmark-world/`](benchmark-world/):
+
+1. Download or copy [`benchmark-world/FPS_Benchmark_1462_Heavy.wld`](benchmark-world/FPS_Benchmark_1462_Heavy.wld) into `%USERPROFILE%\Documents\My Games\Terraria\Worlds\`.
+2. Load **FPS Benchmark 1462 Heavy** with **Lighting** set to **Color** and **Frame Skip** set to **Off**.
+3. Flip the **Master Chaos Lever** right next to spawn `(2104, 243)` to activate traps, fireworks, statues, and particle machines, then walk straight right along the flat corridor or hop on the minecart track above spawn.
+
+See [`benchmark-world/README.md`](benchmark-world/README.md) for the full world layout and benchmark tips.
 
 ---
 

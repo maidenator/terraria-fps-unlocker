@@ -73,6 +73,16 @@ namespace TerrariaFpsStub
 
         internal static bool Install(Harmony harmony, Type main, RuntimeSettings settings)
         {
+            var applied = new List<(MethodBase Target, MethodInfo Patch)>();
+            void ApplyPatch(MethodBase target, HarmonyMethod prefix = null, HarmonyMethod postfix = null, HarmonyMethod transpiler = null)
+            {
+                if (target == null) throw new MissingMethodException("Missing HUD refresh target method.");
+                harmony.Patch(target, prefix: prefix, postfix: postfix, transpiler: transpiler);
+                if (prefix?.method != null) applied.Add((target, prefix.method));
+                if (postfix?.method != null) applied.Add((target, postfix.method));
+                if (transpiler?.method != null) applied.Add((target, transpiler.method));
+            }
+
             try
             {
                 // Bind the XNA 4 deferred queue once. No reflection or per-sprite hooks during play.
@@ -101,20 +111,23 @@ namespace TerrariaFpsStub
                 _info = new Layer(batch.Type);
                 _chat = new Layer(batch.Type);
                 var animation = new HarmonyMethod(typeof(HudRefreshHooks), nameof(LimitAnimation));
-                harmony.Patch(AccessTools.Method(main, "DrawMenu"), transpiler: animation);
-                harmony.Patch(AccessTools.Method(main, "DrawInventory"), transpiler: animation);
-                harmony.Patch(AccessTools.Method(main.Assembly.GetType("Terraria.UI.CoinSlot", true), "UpdateSlotAnims"),
-                    new HarmonyMethod(typeof(HudRefreshHooks), nameof(Advance)));
-                harmony.Patch(AccessTools.Method(main, "DrawSettingButton"), transpiler: animation);
-                harmony.Patch(AccessTools.Method(main.Assembly.GetType("Terraria.IngameOptions", true), "Draw"), transpiler: animation);
-                harmony.Patch(AccessTools.Method(main, "DrawPlayerChat"),
-                    new HarmonyMethod(typeof(HudRefreshHooks), nameof(ChatStart)),
-                    new HarmonyMethod(typeof(HudRefreshHooks), nameof(ChatEnd)), animation);
+                ApplyPatch(AccessTools.Method(main, "DrawMenu"), transpiler: animation);
+                ApplyPatch(AccessTools.Method(main, "DrawInventory"), transpiler: animation);
+                ApplyPatch(AccessTools.Method(main.Assembly.GetType("Terraria.UI.CoinSlot", true), "UpdateSlotAnims"),
+                    prefix: new HarmonyMethod(typeof(HudRefreshHooks), nameof(Advance)));
+                ApplyPatch(AccessTools.Method(main, "DrawSettingButton"), transpiler: animation);
+                ApplyPatch(AccessTools.Method(main.Assembly.GetType("Terraria.IngameOptions", true), "Draw"), transpiler: animation);
+                ApplyPatch(AccessTools.Method(main, "DrawPlayerChat"),
+                    prefix: new HarmonyMethod(typeof(HudRefreshHooks), nameof(ChatStart)),
+                    postfix: new HarmonyMethod(typeof(HudRefreshHooks), nameof(ChatEnd)),
+                    transpiler: animation);
                 void Patch(Type type, string method, string prefix)
                 {
                     var target = AccessTools.Method(type, method, Type.EmptyTypes) ?? throw new MissingMethodException(type.FullName, method);
-                    harmony.Patch(target, new HarmonyMethod(typeof(HudRefreshHooks), prefix),
-                        new HarmonyMethod(typeof(HudRefreshHooks), nameof(Capture)), prefix == nameof(Hotbar) ? animation : null);
+                    ApplyPatch(target,
+                        prefix: new HarmonyMethod(typeof(HudRefreshHooks), prefix),
+                        postfix: new HarmonyMethod(typeof(HudRefreshHooks), nameof(Capture)),
+                        transpiler: prefix == nameof(Hotbar) ? animation : null);
                 }
                 Patch(Field("ResourceSetsManager").Type, "Draw", nameof(Bars));
                 Patch(main, "GUIHotbarDrawInner", nameof(Hotbar));
@@ -123,7 +136,20 @@ namespace TerrariaFpsStub
                 _settings = settings;
                 return true;
             }
-            catch (Exception ex) { StubLogger.Warn("UI refresh limit unavailable: " + ex.Message); return false; }
+            catch (Exception ex)
+            {
+                for (int i = applied.Count - 1; i >= 0; i--)
+                {
+                    try { harmony.Unpatch(applied[i].Target, applied[i].Patch); } catch { }
+                }
+                _settings = null;
+                _read = null;
+                _commit = null;
+                _bars = _hotbar = _buffs = _info = _chat = null;
+                _enabled = false;
+                StubLogger.Warn("UI refresh limit unavailable: " + ex.Message);
+                return false;
+            }
         }
 
         internal static void Invalidate()
@@ -312,11 +338,16 @@ namespace TerrariaFpsStub
             try
             {
                 var b = _read();
-                // These layers implement hover, item selection and right-click buff removal in Draw.
-                // Use conservative hit zones in Terraria's scaled UI coordinates.
-                if (!b.Eligible || (layer == _hotbar && b.MouseY < 90 && b.MouseX < 640) ||
-                    (layer == _buffs && b.MouseX < 470 && b.MouseY >= 70 && b.MouseY < 260) ||
-                    (layer == _info && b.MouseX >= b.Width - 360)) return true;
+                // These layers implement hover tooltips, item selection and right-click buff removal in Draw.
+                // Convert right-anchored screen width into Terraria's scaled UI coordinate space (b.Width / b.Scale)
+                // so hit zones remain accurate when UIScale != 1.0.
+                float scaledWidth = b.Scale > 0f ? b.Width / b.Scale : b.Width;
+                if (!b.Eligible
+                    || (layer == _bars && ((b.MouseX >= scaledWidth - 420f && b.MouseY < 150) || (b.MouseX >= scaledWidth - 90f && b.MouseY < 340)))
+                    || (layer == _hotbar && b.MouseY < 90 && b.MouseX < 640)
+                    || (layer == _buffs && b.MouseX < 480 && b.MouseY >= 68 && b.MouseY < 340)
+                    || (layer == _info && b.MouseX >= scaledWidth - 360f))
+                    return true;
                 bool replay = CanReplay(layer, b);
                 layer.Frame = _frame;
                 if (replay)

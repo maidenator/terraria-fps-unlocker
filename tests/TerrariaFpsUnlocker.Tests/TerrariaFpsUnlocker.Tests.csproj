@@ -60,6 +60,8 @@
     <Compile Include="..\..\TerrariaFpsStub\NineSliceGeometry.cs" Link="Stub\NineSliceGeometry.cs" />
     <Compile Include="..\..\TerrariaFpsStub\NineSliceEmitter.cs" Link="Stub\NineSliceEmitter.cs" />
     <Compile Include="..\..\TerrariaFpsStub\NineSliceBatchHooks.cs" Link="Stub\NineSliceBatchHooks.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\ActiveNpcCompactionHooks.cs" Link="Stub\ActiveNpcCompactionHooks.cs" />
+    <Compile Include="..\..\TerrariaFpsStub\ActivePlayerCompactionHooks.cs" Link="Stub\ActivePlayerCompactionHooks.cs" />
   </ItemGroup>
 
 </Project>

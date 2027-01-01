@@ -70,10 +70,18 @@ public sealed class ConfigService : IDisposable
 
     internal void SetChannel(UpdateChannel channel)
     {
-        string temp = _channelPath + ".tmp";
-        File.WriteAllText(temp, channel.ToString());
-        File.Move(temp, _channelPath, overwrite: true);
-        Channel = channel;
+        lock (_sync)
+        {
+            string? dir = Path.GetDirectoryName(_channelPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            string temp = _channelPath + ".tmp";
+            File.WriteAllText(temp, channel.ToString());
+            File.Move(temp, _channelPath, overwrite: true);
+            Channel = channel;
+        }
     }
 
     public void Load()

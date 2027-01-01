@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using Label = System.Reflection.Emit.Label;
 
 #nullable disable
 
@@ -23,6 +24,7 @@ namespace TerrariaFpsStub
         private const BindingFlags StaticAny = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         private const BindingFlags InstAny = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
         private const int MaxNpcCapacity = 256;
+        private const int CandidatePoolDepth = 4;
         private const int BroadphasePadPx = 16; // covers knockback within the same tick + float->int rounding
 
 #pragma warning disable CS0649 // Populated by compiled IL DynamicMethod
@@ -50,13 +52,28 @@ namespace TerrariaFpsStub
 
         private static readonly int[] _activeIndices = new int[MaxNpcCapacity];
         private static readonly NpcBounds[] _activeBounds = new NpcBounds[MaxNpcCapacity];
-        private static readonly int[] _candidateIndices = new int[MaxNpcCapacity];
+        private static readonly int[][] _candidatePool = CreateCandidatePool();
+        private static int _candidateDepth;
         private static readonly bool[] _specialAiStyle = new bool[512];
         private static readonly bool[] _specialProjType = new bool[4096];
+        private static bool _broadphaseDisabled;
 
         private static int _activeCount;
         private static bool _dirty = true;
         private static bool _transpilerMatched;
+
+        internal static bool BroadphaseDisabled => _broadphaseDisabled;
+        internal static int CandidateDepth => _candidateDepth;
+        internal static bool IsSpecialAiStyle(int aiStyle) => aiStyle >= 0 && aiStyle < _specialAiStyle.Length && _specialAiStyle[aiStyle];
+        internal static bool IsSpecialProjType(int projType) => projType >= 0 && projType < _specialProjType.Length && _specialProjType[projType];
+
+        private static int[][] CreateCandidatePool()
+        {
+            var pool = new int[CandidatePoolDepth][];
+            for (int i = 0; i < CandidatePoolDepth; i++)
+                pool[i] = new int[MaxNpcCapacity];
+            return pool;
+        }
 
         // Diagnostics
         public static long DamagePveCalls;
@@ -68,6 +85,18 @@ namespace TerrariaFpsStub
         {
             _dirty = true;
             _activeCount = 0;
+            _candidateDepth = 0;
+        }
+
+        internal static void BindForTest(Type mainType, Type npcType)
+        {
+            _npcArrayField = mainType.GetField("npc", StaticAny);
+            _maxNpcsField = mainType.GetField("maxNPCs", StaticAny);
+            _scanActiveNpcs = BuildScanActiveNpcs(mainType, npcType, _npcArrayField, _maxNpcsField);
+            _broadphaseDisabled = false;
+            Array.Clear(_specialAiStyle, 0, _specialAiStyle.Length);
+            Array.Clear(_specialProjType, 0, _specialProjType.Length);
+            Reset();
         }
 
         public static void ResetStats()
@@ -139,6 +168,14 @@ namespace TerrariaFpsStub
                     return;
                 }
 
+                // Track re-entrant Damage_PVE nesting depth via prefix + finalizer so nested
+                // projectile hits never overwrite an outer loop's candidate buffer and depth
+                // is always restored even if an exception unwinds the call.
+                harmony.Patch(
+                    damagePve,
+                    prefix: new HarmonyMethod(typeof(ActiveNpcCompactionHooks), nameof(DamagePvePrefix)),
+                    finalizer: new HarmonyMethod(typeof(ActiveNpcCompactionHooks), nameof(DamagePveFinalizer)));
+
                 harmony.Patch(
                     updateProjs,
                     prefix: new HarmonyMethod(typeof(ActiveNpcCompactionHooks), nameof(MarkDirty)));
@@ -155,7 +192,7 @@ namespace TerrariaFpsStub
                 }
 
                 _installed = true;
-                StubLogger.Info($"ActiveNpc: installed Projectile.Damage_PVE L1 AABB broadphase (specialAiStyles={specialStyles}, specialTypes={specialTypes}, NewNPC={newNpcPatched}).");
+                StubLogger.Info($"ActiveNpc: installed Projectile.Damage_PVE L1 AABB broadphase (broadphase={!_broadphaseDisabled}, specialAiStyles={specialStyles}, specialTypes={specialTypes}, NewNPC={newNpcPatched}).");
             }
             catch (Exception ex)
             {
@@ -163,58 +200,408 @@ namespace TerrariaFpsStub
             }
         }
 
+        internal static void ScanSpecialCollidingProjectiles(
+            MethodInfo colliding,
+            FieldInfo projTypeField,
+            FieldInfo projAiStyleField,
+            out int styleCount,
+            out int typeCount)
+        {
+            _projTypeField = projTypeField;
+            _projAiStyleField = projAiStyleField;
+            ScanSpecialCollidingProjectiles(colliding, out styleCount, out typeCount);
+        }
+
         private static void ScanSpecialCollidingProjectiles(MethodInfo colliding, out int styleCount, out int typeCount)
         {
             Array.Clear(_specialAiStyle, 0, _specialAiStyle.Length);
             Array.Clear(_specialProjType, 0, _specialProjType.Length);
+            _broadphaseDisabled = false;
 
-            // Always mark whips (aiStyle 165) and flails/spears/beams as special
+            // Always mark whips (aiStyle 165) as special.
             _specialAiStyle[165] = true;
 
             styleCount = 1;
             typeCount = 0;
 
-            var il = PatchProcessor.GetOriginalInstructions(colliding);
-            for (int i = 0; i < il.Count - 1; i++)
+            try
             {
-                if (il[i].opcode != OpCodes.Ldfld) continue;
-
-                bool isType = Equals(il[i].operand, _projTypeField);
-                bool isStyle = Equals(il[i].operand, _projAiStyleField);
-                if (!isType && !isStyle) continue;
-
-                // Direct comparison: ldfld type/aiStyle; ldc.i4 X
-                if (TryGetIntConst(il[i + 1], out int val))
+                var il = PatchProcessor.GetOriginalInstructions(colliding);
+                if (il == null || il.Count == 0)
                 {
-                    if (isStyle && val >= 0 && val < _specialAiStyle.Length && !_specialAiStyle[val])
+                    _broadphaseDisabled = true;
+                    StubLogger.Warn("ActiveNpc: Projectile.Colliding IL unavailable; failing closed (broadphase disabled).");
+                    return;
+                }
+
+                // Pass 1: discover local variables aliasing this.type or this.aiStyle
+                // (e.g. C# switch lowering: `ldfld type; stloc V; ldloc V; ...`).
+                var typeLocals = new HashSet<int>();
+                var styleLocals = new HashSet<int>();
+
+                for (int i = 0; i < il.Count; i++)
+                {
+                    if (il[i].opcode != OpCodes.Ldfld) continue;
+
+                    bool isType = Equals(il[i].operand, _projTypeField);
+                    bool isStyle = Equals(il[i].operand, _projAiStyleField);
+                    if (!isType && !isStyle) continue;
+
+                    if (i + 1 < il.Count && TryGetLocalIndex(il[i + 1], isStore: true, out int directLoc))
                     {
-                        _specialAiStyle[val] = true;
-                        styleCount++;
+                        if (isType) typeLocals.Add(directLoc);
+                        else styleLocals.Add(directLoc);
                     }
-                    else if (isType && val >= 0 && val < _specialProjType.Length && !_specialProjType[val])
+                    else if (i + 2 < il.Count && il[i + 1].opcode == OpCodes.Dup
+                        && TryGetLocalIndex(il[i + 2], isStore: true, out int dupLoc))
                     {
-                        _specialProjType[val] = true;
-                        typeCount++;
+                        if (isType) typeLocals.Add(dupLoc);
+                        else styleLocals.Add(dupLoc);
                     }
                 }
-                // Switch table: ldfld type/aiStyle; [ldc.i4 base; sub;] switch
-                else if (i + 3 < il.Count && il[i + 2].opcode == OpCodes.Sub && il[i + 3].opcode == OpCodes.Switch
-                    && TryGetIntConst(il[i + 1], out int baseVal) && il[i + 3].operand is Label[] labels)
+
+                // Propagate simple local-to-local copies (`ldloc src; stloc dst`).
+                for (int pass = 0; pass < 4; pass++)
                 {
-                    for (int k = 0; k < labels.Length; k++)
+                    bool changed = false;
+                    for (int i = 0; i < il.Count - 1; i++)
                     {
-                        int v = baseVal + k;
-                        if (isStyle && v >= 0 && v < _specialAiStyle.Length && !_specialAiStyle[v])
+                        if (TryGetLocalIndex(il[i], isStore: false, out int srcLoc)
+                            && TryGetLocalIndex(il[i + 1], isStore: true, out int dstLoc))
                         {
-                            _specialAiStyle[v] = true;
-                            styleCount++;
-                        }
-                        else if (isType && v >= 0 && v < _specialProjType.Length && !_specialProjType[v])
-                        {
-                            _specialProjType[v] = true;
-                            typeCount++;
+                            if (typeLocals.Contains(srcLoc) && typeLocals.Add(dstLoc)) changed = true;
+                            if (styleLocals.Contains(srcLoc) && styleLocals.Add(dstLoc)) changed = true;
                         }
                     }
+                    if (!changed) break;
+                }
+
+                var handledSetsFields = new HashSet<FieldInfo>();
+
+                // Pass 2: scan all loads of this.type / this.aiStyle (field or aliased local).
+                for (int i = 0; i < il.Count; i++)
+                {
+                    if (!TryClassifyLoad(il[i], typeLocals, styleLocals, out bool isType, out bool isStyle, out bool isFieldLoad))
+                        continue;
+
+                    // 2a. Direct 0-based switch table: `[load]; switch labels`
+                    if (i + 1 < il.Count && il[i + 1].opcode == OpCodes.Switch && il[i + 1].operand is Label[] zeroLabels)
+                    {
+                        for (int k = 0; k < zeroLabels.Length; k++)
+                            MarkSpecial(isStyle, isType, k, ref styleCount, ref typeCount);
+                        continue;
+                    }
+
+                    // 2b. Offset switch table or unsigned range check:
+                    //     `[load]; ldc.i4 baseVal; sub; [stloc X; ldloc X | dup; stloc X;] switch labels`
+                    //     OR Roslyn range check: `[load]; ldc.i4 baseVal; sub; [stloc X; ldloc X;] ldc.i4 delta; (bgt.un|ble.un|blt.un|bge.un|cgt.un|clt.un)`
+                    if (i + 3 < il.Count && TryGetIntConst(il[i + 1], out int baseVal) && il[i + 2].opcode == OpCodes.Sub)
+                    {
+                        int afterSub = SkipTempStoreReload(il, i + 3);
+                        int swIdx = FindNearbySwitch(il, afterSub, 3);
+                        if (swIdx >= 0 && il[swIdx].operand is Label[] offsetLabels)
+                        {
+                            for (int k = 0; k < offsetLabels.Length; k++)
+                                MarkSpecial(isStyle, isType, baseVal + k, ref styleCount, ref typeCount);
+                            continue;
+                        }
+
+                        if (afterSub + 1 < il.Count && TryGetIntConst(il[afterSub], out int delta) && IsUnsignedRangeOp(il[afterSub + 1].opcode))
+                        {
+                            if (delta >= 0 && delta <= 64)
+                            {
+                                for (int k = 0; k <= delta; k++)
+                                    MarkSpecial(isStyle, isType, baseVal + k, ref styleCount, ref typeCount);
+                            }
+                            else
+                            {
+                                _broadphaseDisabled = true;
+                            }
+                            continue;
+                        }
+                    }
+
+                    // 2c. Static array / ProjectileID.Sets indexing:
+                    //     `ldsfld arrField; [ldarg.0; ldfld type | ldloc typeLoc]; ldelem.*`
+                    if (i + 1 < il.Count && IsArrayElementLoad(il[i + 1].opcode))
+                    {
+                        int arrLoadIdx = isFieldLoad ? i - 2 : i - 1;
+                        if (arrLoadIdx >= 0 && il[arrLoadIdx].opcode == OpCodes.Ldsfld && il[arrLoadIdx].operand is FieldInfo arrField)
+                        {
+                            handledSetsFields.Add(arrField);
+                            bool invertCheck = i + 2 < il.Count && (il[i + 2].opcode == OpCodes.Brfalse || il[i + 2].opcode == OpCodes.Brfalse_S);
+                            ScanStaticSetField(arrField, isStyle, isType, invertCheck, ref styleCount, ref typeCount);
+                            continue;
+                        }
+                    }
+
+                    // 2d. Classic two-branch range check:
+                    //     `[load]; ldc.i4 low; blt/blt.s L; [load]; ldc.i4 high; bgt/bgt.s L`
+                    if (TryScanClassicRange(il, i, isType, isStyle, typeLocals, styleLocals, ref styleCount, ref typeCount))
+                        continue;
+
+                    // 2e. Direct comparison with constant on RHS: `[load]; ldc.i4 X`
+                    if (i + 1 < il.Count && TryGetIntConst(il[i + 1], out int rhsVal))
+                    {
+                        MarkSpecial(isStyle, isType, rhsVal, ref styleCount, ref typeCount);
+                    }
+
+                    // 2f. Constant on LHS: `ldc.i4 X; [ldarg.0; ldfld | ldloc]`
+                    int lhsConstIdx = isFieldLoad ? i - 2 : i - 1;
+                    if (lhsConstIdx >= 0 && TryGetIntConst(il[lhsConstIdx], out int lhsVal))
+                    {
+                        MarkSpecial(isStyle, isType, lhsVal, ref styleCount, ref typeCount);
+                    }
+                }
+
+                // Pass 3: fail-closed sweep for any ProjectileID.Sets field referenced in Colliding
+                // that was not directly indexed via pattern 2c (e.g., passed to a helper or complex index).
+                for (int i = 0; i < il.Count; i++)
+                {
+                    if (il[i].opcode == OpCodes.Ldsfld && il[i].operand is FieldInfo fi
+                        && !handledSetsFields.Contains(fi)
+                        && fi.DeclaringType != null
+                        && fi.DeclaringType.Name == "Sets"
+                        && fi.DeclaringType.DeclaringType != null
+                        && fi.DeclaringType.DeclaringType.Name == "ProjectileID")
+                    {
+                        ScanStaticSetField(fi, isStyle: false, isType: true, invertCheck: false, ref styleCount, ref typeCount);
+                    }
+                }
+
+                // Fail closed if Colliding is non-trivial but yielded zero discovered special cases.
+                if (!_broadphaseDisabled && il.Count > 50 && styleCount <= 1 && typeCount == 0)
+                {
+                    _broadphaseDisabled = true;
+                    StubLogger.Warn("ActiveNpc: Projectile.Colliding scan found no special projectiles in non-trivial method; failing closed (broadphase disabled).");
+                }
+            }
+            catch (Exception ex)
+            {
+                _broadphaseDisabled = true;
+                StubLogger.Warn("ActiveNpc: Projectile.Colliding scan failed; failing closed (broadphase disabled): " + ex.Message);
+            }
+        }
+
+        private static bool TryClassifyLoad(
+            CodeInstruction ci,
+            HashSet<int> typeLocals,
+            HashSet<int> styleLocals,
+            out bool isType,
+            out bool isStyle,
+            out bool isFieldLoad)
+        {
+            if (ci.opcode == OpCodes.Ldfld)
+            {
+                isType = Equals(ci.operand, _projTypeField);
+                isStyle = Equals(ci.operand, _projAiStyleField);
+                isFieldLoad = true;
+                return isType || isStyle;
+            }
+
+            if (TryGetLocalIndex(ci, isStore: false, out int loc))
+            {
+                isType = typeLocals.Contains(loc);
+                isStyle = styleLocals.Contains(loc);
+                isFieldLoad = false;
+                return isType || isStyle;
+            }
+
+            isType = false;
+            isStyle = false;
+            isFieldLoad = false;
+            return false;
+        }
+
+        private static int FindNearbySwitch(List<CodeInstruction> il, int start, int maxLookahead)
+        {
+            int limit = Math.Min(il.Count, start + maxLookahead);
+            for (int j = start; j < limit; j++)
+            {
+                if (il[j].opcode == OpCodes.Switch)
+                    return j;
+            }
+            return -1;
+        }
+
+        private static int SkipTempStoreReload(List<CodeInstruction> il, int idx)
+        {
+            if (idx + 1 < il.Count
+                && TryGetLocalIndex(il[idx], isStore: true, out int stLoc)
+                && TryGetLocalIndex(il[idx + 1], isStore: false, out int ldLoc)
+                && stLoc == ldLoc)
+            {
+                return idx + 2;
+            }
+            if (idx + 1 < il.Count
+                && il[idx].opcode == OpCodes.Dup
+                && TryGetLocalIndex(il[idx + 1], isStore: true, out _))
+            {
+                return idx + 2;
+            }
+            return idx;
+        }
+
+        private static bool IsUnsignedRangeOp(OpCode op)
+        {
+            return op == OpCodes.Bgt_Un || op == OpCodes.Bgt_Un_S
+                || op == OpCodes.Ble_Un || op == OpCodes.Ble_Un_S
+                || op == OpCodes.Blt_Un || op == OpCodes.Blt_Un_S
+                || op == OpCodes.Bge_Un || op == OpCodes.Bge_Un_S
+                || op == OpCodes.Cgt_Un || op == OpCodes.Clt_Un;
+        }
+
+        private static bool IsArrayElementLoad(OpCode op)
+        {
+            return op == OpCodes.Ldelem_U1 || op == OpCodes.Ldelem_I1
+                || op == OpCodes.Ldelem_I2 || op == OpCodes.Ldelem_U2
+                || op == OpCodes.Ldelem_I4 || op == OpCodes.Ldelem_U4
+                || op == OpCodes.Ldelem_R4 || op == OpCodes.Ldelem_Ref
+                || op == OpCodes.Ldelem || op == OpCodes.Ldelema;
+        }
+
+        private static bool TryScanClassicRange(
+            List<CodeInstruction> il,
+            int i,
+            bool isType,
+            bool isStyle,
+            HashSet<int> typeLocals,
+            HashSet<int> styleLocals,
+            ref int styleCount,
+            ref int typeCount)
+        {
+            if (i + 6 >= il.Count) return false;
+            if (!TryGetIntConst(il[i + 1], out int low)) return false;
+            OpCode br1 = il[i + 2].opcode;
+            if (br1 != OpCodes.Blt && br1 != OpCodes.Blt_S) return false;
+
+            int nextLoad = i + 3;
+            if (il[nextLoad].opcode == OpCodes.Ldarg_0 && nextLoad + 1 < il.Count)
+                nextLoad++;
+
+            if (nextLoad + 2 >= il.Count) return false;
+            if (!TryClassifyLoad(il[nextLoad], typeLocals, styleLocals, out bool t2, out bool s2, out _)) return false;
+            if (t2 != isType || s2 != isStyle) return false;
+            if (!TryGetIntConst(il[nextLoad + 1], out int high)) return false;
+            OpCode br2 = il[nextLoad + 2].opcode;
+            if (br2 != OpCodes.Bgt && br2 != OpCodes.Bgt_S) return false;
+            if (!SameBranchTarget(il, il[i + 2].operand, il[nextLoad + 2].operand)) return false;
+
+            if (high >= low && high - low <= 64)
+            {
+                for (int v = low; v <= high; v++)
+                    MarkSpecial(isStyle, isType, v, ref styleCount, ref typeCount);
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool SameBranchTarget(List<CodeInstruction> il, object op1, object op2)
+        {
+            if (Equals(op1, op2)) return true;
+            if (!(op1 is Label l1) || !(op2 is Label l2)) return false;
+            int t1 = -1, t2 = -1;
+            for (int k = 0; k < il.Count; k++)
+            {
+                var labels = il[k].labels;
+                if (labels.Count == 0) continue;
+                if (t1 < 0 && labels.Contains(l1)) t1 = k;
+                if (t2 < 0 && labels.Contains(l2)) t2 = k;
+                if (t1 >= 0 && t2 >= 0) return t1 == t2;
+            }
+            return false;
+        }
+
+        private static void ScanStaticSetField(
+            FieldInfo arrField,
+            bool isStyle,
+            bool isType,
+            bool invertCheck,
+            ref int styleCount,
+            ref int typeCount)
+        {
+            try
+            {
+                object raw = arrField.GetValue(null);
+                if (raw is bool[] boolArr && boolArr.Length > 0)
+                {
+                    bool defaultVal = boolArr[0];
+                    if (defaultVal && !invertCheck)
+                    {
+                        // Default-true set tested for true: fail closed conservatively.
+                        _broadphaseDisabled = true;
+                        return;
+                    }
+
+                    bool targetVal = !defaultVal;
+                    for (int idx = 0; idx < boolArr.Length; idx++)
+                    {
+                        if (boolArr[idx] == targetVal)
+                            MarkSpecial(isStyle, isType, idx, ref styleCount, ref typeCount);
+                    }
+                    return;
+                }
+
+                if (raw is int[] intArr && intArr.Length > 0)
+                {
+                    int defaultVal = intArr[0];
+                    for (int idx = 0; idx < intArr.Length; idx++)
+                    {
+                        if (intArr[idx] != defaultVal)
+                            MarkSpecial(isStyle, isType, idx, ref styleCount, ref typeCount);
+                    }
+                    return;
+                }
+
+                if (raw is float[] floatArr && floatArr.Length > 0)
+                {
+                    float defaultVal = floatArr[0];
+                    for (int idx = 0; idx < floatArr.Length; idx++)
+                    {
+                        if (floatArr[idx] != defaultVal)
+                            MarkSpecial(isStyle, isType, idx, ref styleCount, ref typeCount);
+                    }
+                    return;
+                }
+
+                // Uninitialized or unsupported Sets array: fail closed so custom hitboxes are never pruned.
+                _broadphaseDisabled = true;
+            }
+            catch
+            {
+                _broadphaseDisabled = true;
+            }
+        }
+
+        private static void MarkSpecial(bool isStyle, bool isType, int val, ref int styleCount, ref int typeCount)
+        {
+            if (val < 0) return;
+
+            if (isStyle)
+            {
+                if (val >= _specialAiStyle.Length)
+                {
+                    _broadphaseDisabled = true;
+                    return;
+                }
+                if (!_specialAiStyle[val])
+                {
+                    _specialAiStyle[val] = true;
+                    styleCount++;
+                }
+            }
+            else if (isType)
+            {
+                if (val >= _specialProjType.Length)
+                {
+                    _broadphaseDisabled = true;
+                    return;
+                }
+                if (!_specialProjType[val])
+                {
+                    _specialProjType[val] = true;
+                    typeCount++;
                 }
             }
         }
@@ -239,12 +626,16 @@ namespace TerrariaFpsStub
 
         private static void MarkDirty() => _dirty = true;
 
+        internal static void DamagePvePrefix(out int __state) => __state = _candidateDepth;
+
+        internal static void DamagePveFinalizer(int __state) => _candidateDepth = __state;
+
         /// <summary>
         /// Called once per Projectile.Damage_PVE invocation from the transpiled loop header.
-        /// Returns either the L1-AABB-filtered candidate NPCs (for standard projectiles) or all
-        /// active NPCs (for special Colliding projectiles like whips, beams, lasers, Zenith).
+        /// Returns either a depth-scoped L1-AABB-filtered candidate buffer (for standard projectiles)
+        /// or all active NPCs (for special Colliding projectiles, fail-closed mode, or exceeded nesting depth).
         /// </summary>
-        private static int[] GetCandidateIndices(int projType, int projAiStyle, int rx, int ry, int rw, int rh, out int count)
+        internal static int[] GetCandidateIndices(int projType, int projAiStyle, int rx, int ry, int rw, int rh, out int count)
         {
             if (_dirty)
             {
@@ -261,7 +652,8 @@ namespace TerrariaFpsStub
                 return _activeIndices;
             }
 
-            bool isSpecial = (projAiStyle >= 0 && projAiStyle < _specialAiStyle.Length && _specialAiStyle[projAiStyle])
+            bool isSpecial = _broadphaseDisabled
+                || (projAiStyle >= 0 && projAiStyle < _specialAiStyle.Length && _specialAiStyle[projAiStyle])
                 || (projType >= 0 && projType < _specialProjType.Length && _specialProjType[projType]);
 
             if (isSpecial)
@@ -271,12 +663,22 @@ namespace TerrariaFpsStub
                 return _activeIndices;
             }
 
+            int depth = _candidateDepth;
+            if (depth < 0 || depth >= CandidatePoolDepth)
+            {
+                // Nesting depth exceeded pool capacity: fall back safely to full active list.
+                count = activeCount;
+                NpcSlotsVisited += activeCount;
+                return _activeIndices;
+            }
+
+            _candidateDepth = depth + 1;
             BroadphaseCalls++;
             int pRight = rx + rw;
             int pBottom = ry + rh;
             int outCount = 0;
             NpcBounds[] bounds = _activeBounds;
-            int[] dst = _candidateIndices;
+            int[] dst = _candidatePool[depth];
 
             for (int k = 0; k < activeCount; k++)
             {

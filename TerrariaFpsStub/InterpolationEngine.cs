@@ -306,6 +306,31 @@ namespace TerrariaFpsStub
                 return index >= 0 && index < _stateChanged.Length && _stateChanged[index];
             }
 
+            public void Reset()
+            {
+                Array.Clear(_seen, 0, _seen.Length);
+                Array.Clear(_prevX, 0, _prevX.Length);
+                Array.Clear(_prevY, 0, _prevY.Length);
+                Array.Clear(_curX, 0, _curX.Length);
+                Array.Clear(_curY, 0, _curY.Length);
+                Array.Clear(_prevRot, 0, _prevRot.Length);
+                Array.Clear(_curRot, 0, _curRot.Length);
+                Array.Clear(_prevOff, 0, _prevOff.Length);
+                Array.Clear(_curOff, 0, _curOff.Length);
+                Array.Clear(_prevFrameX, 0, _prevFrameX.Length);
+                Array.Clear(_prevFrameY, 0, _prevFrameY.Length);
+                Array.Clear(_prevMountActive, 0, _prevMountActive.Length);
+                Array.Clear(_prevMountType, 0, _prevMountType.Length);
+                Array.Clear(_prevHeight, 0, _prevHeight.Length);
+                Array.Clear(_stateChanged, 0, _stateChanged.Length);
+                Array.Clear(_touched, 0, _touched.Length);
+                _activeCount = 0;
+                _lastArrayLen = 0;
+                _hasActiveSnapshot = false;
+                _lastArrayRef = null;
+                TouchedCount = 0;
+            }
+
             public void Restore()
             {
                 if (TouchedCount == 0) return;
@@ -499,6 +524,23 @@ namespace TerrariaFpsStub
                 }
             }
 
+            public void Reset()
+            {
+                Array.Clear(_seen, 0, _seen.Length);
+                Array.Clear(_prevX, 0, _prevX.Length);
+                Array.Clear(_prevY, 0, _prevY.Length);
+                Array.Clear(_curX, 0, _curX.Length);
+                Array.Clear(_curY, 0, _curY.Length);
+                Array.Clear(_prevRot, 0, _prevRot.Length);
+                Array.Clear(_curRot, 0, _curRot.Length);
+                Array.Clear(_itemTypes, 0, _itemTypes.Length);
+                Array.Clear(_directions, 0, _directions.Length);
+                Array.Clear(_owners, 0, _owners.Length);
+                Array.Clear(_touched, 0, _touched.Length);
+                _lastArrayRef = null;
+                _touchedCount = 0;
+            }
+
             public void Restore()
             {
                 if (_touchedCount == 0) return;
@@ -612,11 +654,29 @@ namespace TerrariaFpsStub
 
         public bool IsGamePaused() => _getGamePaused != null && _getGamePaused();
 
+        public void Reset()
+        {
+            _players?.Reset();
+            _playerSwing?.Reset();
+            _npcs?.Reset();
+            _projectiles?.Reset();
+            _items?.Reset();
+            _gores?.Reset();
+            _dusts?.Reset();
+            _panPrevX = _panPrevY = 0f;
+            _panCurX = _panCurY = 0f;
+            _panOrigX = _panOrigY = 0f;
+            _panDrawnX = _panDrawnY = 0f;
+            _panSeen = false;
+            _panSaved = false;
+            _didSave = false;
+        }
+
         // A negative dustT means dust uses the live fraction like everything else.
         public void PreDraw(float t, bool tickRan, bool continuous, RuntimeSettings settings, bool skipDust = false, float dustT = -1f)
         {
             _didSave = false;
-            if (!IsBound || !settings.EnableInterpolation || IsInGameMenu())
+            if (!IsBound || !settings.EnableInterpolation || IsInGameMenu() || IsGamePaused())
             {
                 _panSeen = false;
                 return;

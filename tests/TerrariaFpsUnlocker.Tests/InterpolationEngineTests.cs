@@ -413,6 +413,60 @@ public class InterpolationEngineTests
         Assert.Equal(DustCachePolicy.CaptureFraction, DustCachePolicy.DrawFraction(0.3f, drawIsCached: true));
     }
 
+    [Fact]
+    public void Reset_ClearsHistoryAndSnapsNextTick()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.position = new FakeVector { X = 100f, Y = 200f };
+        player.itemLocation = new FakeVector { X = 110f, Y = 210f };
+        FakeMain.CurrentPan = new FakeVector { X = 20f, Y = 10f };
+
+        engine.PreDraw(0f, tickRan: true, continuous: false, settings);
+        engine.PostDraw();
+
+        player.position = new FakeVector { X = 120f, Y = 200f };
+        player.itemLocation = new FakeVector { X = 130f, Y = 210f };
+        FakeMain.CurrentPan = new FakeVector { X = 40f, Y = 10f };
+        engine.PreDraw(0.5f, tickRan: true, continuous: true, settings);
+        Assert.Equal(110f, player.position.X, 3);
+        Assert.Equal(120f, player.itemLocation.X, 3);
+        Assert.Equal(30f, FakeMain.CurrentPan.X, 3);
+        engine.PostDraw();
+
+        // Simulate entering menu / changing worlds: Reset() clears all cached history.
+        engine.Reset();
+
+        // Next tick even with continuous=true must snap to new world positions instead of lerping from old history.
+        player.position = new FakeVector { X = 140f, Y = 200f };
+        player.itemLocation = new FakeVector { X = 150f, Y = 210f };
+        FakeMain.CurrentPan = new FakeVector { X = 60f, Y = 10f };
+        engine.PreDraw(0.5f, tickRan: true, continuous: true, settings);
+        Assert.Equal(140f, player.position.X, 3);
+        Assert.Equal(150f, player.itemLocation.X, 3);
+        Assert.Equal(60f, FakeMain.CurrentPan.X, 3);
+        engine.PostDraw();
+    }
+
+    [Fact]
+    public void PreDraw_WhenGamePaused_DoesNotInterpolateOrMutateEntities()
+    {
+        var (engine, player, settings) = CreateBoundEngine();
+        player.position = new FakeVector { X = 100f, Y = 200f };
+        engine.PreDraw(0f, tickRan: true, continuous: false, settings);
+        engine.PostDraw();
+
+        player.position = new FakeVector { X = 120f, Y = 200f };
+        engine.PreDraw(0f, tickRan: true, continuous: true, settings);
+        engine.PostDraw();
+
+        FakeMain.gamePaused = true;
+        engine.PreDraw(0.25f, tickRan: false, continuous: true, settings);
+        Assert.Equal(120f, player.position.X, 3);
+        engine.PostDraw();
+        Assert.Equal(120f, player.position.X, 3);
+        FakeMain.gamePaused = false;
+    }
+
     private static (InterpolationEngine Engine, FakePlayer Player, RuntimeSettings Settings) CreateBoundEngine()
     {
         FakeMain.gameMenu = false;

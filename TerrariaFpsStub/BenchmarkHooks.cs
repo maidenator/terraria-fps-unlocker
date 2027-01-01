@@ -72,6 +72,7 @@ namespace TerrariaFpsStub
         private static FieldInfo _showSplashField;
         private static FieldInfo _gameMenuField;
         private static FieldInfo _menuModeField;
+        private static FieldInfo _hideUiField;
         private static FieldInfo _playerListField;
         private static FieldInfo _worldListField;
         private static FieldInfo _isGeneratingOrLoadingField;
@@ -148,7 +149,7 @@ namespace TerrariaFpsStub
                 StubLogger.Info(
                     $"Bench: initialized mode={_opts.Mode} player='{_opts.PlayerName ?? "(auto)"}' " +
                     $"world='{_opts.WorldName ?? "(auto)"}' warmup={_opts.WarmupSeconds}s duration={_opts.DurationSeconds}s " +
-                    $"lighting='{_opts.LightingMode ?? "(keep)"}' chaos={_opts.TriggerChaos} out='{GetOutputDir()}'.");
+                    $"lighting='{_opts.LightingMode ?? "(keep)"}' chaos={_opts.TriggerChaos} hideUi={_opts.HideUi} out='{GetOutputDir()}'.");
             }
             catch (Exception ex)
             {
@@ -178,6 +179,7 @@ namespace TerrariaFpsStub
             _showSplashField = mainType.GetField("showSplash", StaticAny);
             _gameMenuField = mainType.GetField("gameMenu", StaticAny);
             _menuModeField = mainType.GetField("menuMode", StaticAny);
+            _hideUiField = mainType.GetField("hideUI", StaticAny);
             _playerListField = mainType.GetField("PlayerList", StaticAny);
             _worldListField = mainType.GetField("WorldList", StaticAny);
             _loadPlayersMethod = mainType.GetMethod("LoadPlayers", StaticAny, null, Type.EmptyTypes, null);
@@ -426,6 +428,19 @@ namespace TerrariaFpsStub
 
             ApplyLightingOverride();
             EnsureForegroundWindow();
+
+            if (_opts.HideUi && _hideUiField != null)
+            {
+                try
+                {
+                    _hideUiField.SetValue(null, true);
+                    StubLogger.Info("Bench: set Main.hideUI = true (HUD hidden).");
+                }
+                catch (Exception ex)
+                {
+                    StubLogger.Warn($"Bench: could not hide HUD: {ex.Message}");
+                }
+            }
 
             if (_opts.TriggerChaos && !_chaosTriggered && _hitSwitchMethod != null)
             {
@@ -679,6 +694,17 @@ namespace TerrariaFpsStub
 
                     if (_moveDir > 0) _controlRightField.SetValue(p, true);
                     else _controlLeftField.SetValue(p, true);
+                    return;
+                }
+
+                if (mode == "walk-straight")
+                {
+                    // Stand still during warmup so world/lighting/chaos settle at spawn (2100, 243),
+                    // then walk strictly right along the flat corridor without ever reversing.
+                    if (_phase == BenchPhase.Capturing && tileX < 2765f)
+                    {
+                        _controlRightField.SetValue(p, true);
+                    }
                     return;
                 }
 

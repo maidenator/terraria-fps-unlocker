@@ -57,17 +57,17 @@ namespace TerrariaFpsStub
         private static PropertyInfo _lightingModeProp;
         private static MethodInfo _lightTilesMethod;
 
-        // Compiled hot-path getters (avoid per-frame FieldInfo.GetValue reflection)
+        // Compiled hot-path getters/setters (avoid per-frame FieldInfo/PropertyInfo reflection and boxing)
         private static Func<int> _getFrameSkipMode;
+        private static Action<int> _setFrameSkipMode;
         private static Func<double> _getUpdateTimeAccumulator;
+        private static Action<double> _setUpdateTimeAccumulator;
+        private static Action<int> _setRenderCount;
+        private static Func<object, bool> _getIsActive;
         private static Func<uint> _getGameUpdateCount;
         private static Func<bool> _getShowSplash;
         private static Func<bool> _getUsingNewLighting;
         private static Func<int> _getLightingMode;
-        private static Func<object, bool> _getIsActive;
-        private static Action<int> _setFrameSkipMode;
-        private static Action<int> _setRenderCount;
-        private static Action<double> _setUpdateTimeAccumulator;
 
         // High-FPS mouse refresh (Terraria.GameInput.PlayerInput + Microsoft.Xna.Framework.Input.Mouse)
         private static Action _refreshMouse;
@@ -463,6 +463,7 @@ namespace TerrariaFpsStub
             }
 
             _getFrameSkipMode = null;
+            _setFrameSkipMode = null;
             if (_frameSkipModeField != null && _frameSkipModeField.FieldType.IsEnum &&
                 Enum.GetUnderlyingType(_frameSkipModeField.FieldType) == typeof(int))
             {
@@ -475,7 +476,6 @@ namespace TerrariaFpsStub
             _getUpdateTimeAccumulator = _updateTimeAccumulatorField != null && _updateTimeAccumulatorField.FieldType == typeof(double)
                 ? BuildStaticFieldGetter<double>(_updateTimeAccumulatorField)
                 : null;
-
             _setUpdateTimeAccumulator = _updateTimeAccumulatorField != null && _updateTimeAccumulatorField.FieldType == typeof(double)
                 ? RenderTargetSliceDelegates.BuildStaticFieldSetter<double>(_updateTimeAccumulatorField)
                 : null;
@@ -679,7 +679,14 @@ namespace TerrariaFpsStub
 
         private static void SkipLightStage()
         {
-            _setRenderCount(99);
+            if (_setRenderCount != null)
+            {
+                _setRenderCount(99);
+            }
+            else if (_renderCountField != null)
+            {
+                try { _renderCountField.SetValue(null, 99); } catch { }
+            }
         }
 
         private static long PaceFrame()
@@ -806,8 +813,11 @@ namespace TerrariaFpsStub
             if (inMenu != _lastMenuState)
             {
                 _lastMenuState = inMenu;
+                ActiveNpcCompactionHooks.Reset();
+                ActivePlayerCompactionHooks.Reset();
                 if (inMenu)
                 {
+                    _interpolation.Reset();
                     AsyncMinimapHooks.Reset();
                     AsyncLiquidPrepHooks.Reset();
                     ChunkGeometryHooks.InvalidateAll();
@@ -835,7 +845,7 @@ namespace TerrariaFpsStub
                 }
             }
 
-            if (curMode != 0 || inMenu) return;
+            if (curMode != 0 || inMenu || _interpolation.IsGamePaused()) return;
             if (_skipNextFrame) { _skipNextFrame = false; return; }
             if (!_interpolationCoreBound) return;
 
@@ -915,6 +925,43 @@ namespace TerrariaFpsStub
             catch (Exception ex)
             {
                 StubLogger.Warn($"Falling back to reflection for static field '{field.Name}': {ex.Message}");
+                return null;
+            }
+        }
+
+        internal static Action<T> BuildStaticFieldSetter<T>(FieldInfo field)
+        {
+            try
+            {
+                var dm = new DynamicMethod("SetStatic_" + field.Name, typeof(void), new[] { typeof(T) }, field.DeclaringType.Module, true);
+                var il = dm.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Stsfld, field);
+                il.Emit(OpCodes.Ret);
+                return (Action<T>)dm.CreateDelegate(typeof(Action<T>));
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn($"Falling back to reflection for static field setter '{field.Name}': {ex.Message}");
+                return null;
+            }
+        }
+
+        private static Func<object, T> BuildInstanceMethodGetter<T>(MethodInfo getter)
+        {
+            try
+            {
+                var dm = new DynamicMethod("GetInst_" + getter.Name, typeof(T), new[] { typeof(object) }, getter.DeclaringType.Module, true);
+                var il = dm.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Castclass, getter.DeclaringType);
+                il.Emit(getter.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, getter);
+                il.Emit(OpCodes.Ret);
+                return (Func<object, T>)dm.CreateDelegate(typeof(Func<object, T>));
+            }
+            catch (Exception ex)
+            {
+                StubLogger.Warn($"Falling back to reflection for instance getter '{getter.Name}': {ex.Message}");
                 return null;
             }
         }
