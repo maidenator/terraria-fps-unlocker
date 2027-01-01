@@ -122,7 +122,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 - **What is signed:** Only official release executables (`unlockfps_terraria_v<version>.exe` and `unlockfps_terraria.exe`) built automatically by GitHub Actions from tagged commits in this repository. Local/development builds and third-party files are never submitted or signed.
 - **Team roles:** Committers, Reviewers, and Approvers: `@maidenator` (protected by GitHub and SignPath MFA).
-- **Privacy & security:** This application does not collect telemetry, send user data, or modify Terraria's files on disk. Downloads can always be verified against the `SHA256SUMS.txt` published alongside each release.
+- **Privacy & security:** This application does not collect telemetry, send user data, or modify Terraria's files on disk (see [PRIVACY.md](PRIVACY.md)). Downloads can always be verified against the `SHA256SUMS.txt` published alongside each release.
 
 ---
 
