@@ -79,7 +79,6 @@ body:
       label: Launcher options enabled
       options:
         - label: Performance tweaks
-        - label: DXVK (Vulkan)
         - label: VSync unchecked (off)
         - label: Uncapped FPS
         - label: Custom Resolution

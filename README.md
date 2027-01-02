@@ -31,12 +31,8 @@ Always-on optimizations (active automatically):
 - **Unused Screen Pass Skipping:** Skips surface sunlight passes when underground, in Caverns, or in Hell, and removes redundant full-screen copies when no screen filters are active.
 - **Particle, Water & GC Improvements:** Tightens off-screen dust culling, skips empty water passes, and reduces garbage-collection hitches during gameplay.
 
-### Optional DXVK (Direct3D 9 → Vulkan)
-For **AMD and Intel** GPUs where Windows' Direct3D 9 driver overhead limits FPS, you can opt into DXVK. *(Hidden automatically on NVIDIA GPUs, where native D3D9 is faster.)*
-
-1. Check **DXVK (Vulkan)** on the main window (or in **Settings → Terraria Engine**).
-2. If DXVK isn't installed yet, the launcher prompts to download the latest official release from [doitsujin/dxvk](https://github.com/doitsujin/dxvk/releases), extracts `x32/d3d9.dll`, and validates it automatically. *(Offline/manual option: copy `x32/d3d9.dll` to `%LocalAppData%\TerrariaFpsUnlocker\dxvk\d3d9.dll`.)*
-3. Set Terraria's video mode to **Borderless Window** and restart Terraria.
+### Optional DXVK (Direct3D 9 → Vulkan) *(Temporarily Disabled)*
+> **Temporarily disabled:** DXVK support is currently disabled in the launcher while stability issues are being resolved. Terraria will use native Windows Direct3D 9 automatically.
 
 ### Launcher Utilities
 - Live **FPS | TPS** readout in the main window and system tray.

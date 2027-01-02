@@ -59,6 +59,8 @@ public sealed class Config
         CustomResY = Math.Clamp(CustomResY, 600, 4320);
         MonitorNum = Math.Max(1, MonitorNum);
         RtSliceCount = Math.Clamp(RtSliceCount, 0, 16);
+        // DXVK is temporarily disabled while stability issues are being resolved.
+        EnableDxvk = false;
         GamePath ??= string.Empty;
         AdditionalCommandLine ??= string.Empty;
     }

@@ -194,7 +194,8 @@ internal sealed class MainForm : Form
             Text = "DXVK (Vulkan)",
             Location = new Point(182, y),
             AutoSize = true,
-            Visible = !GpuDetector.IsNvidiaGpu() || _configService.Config.EnableDxvk
+            Visible = ProcessService.DxvkFeatureEnabled && (!GpuDetector.IsNvidiaGpu() || _configService.Config.EnableDxvk),
+            Enabled = ProcessService.DxvkFeatureEnabled
         };
         _chkDxvk.CheckedChanged += OnDxvkChanged;
         Controls.Add(_chkDxvk);
@@ -388,8 +389,9 @@ internal sealed class MainForm : Form
             _tbFps.Enabled = !cfg.UncappedFps;
             _chkVSync.Checked = !cfg.DisableVSync;
             _chkPerfTweaks.Checked = cfg.EnableRtStagger && cfg.RtSliceCount > 0 && cfg.EnableGpuLighting;
-            _chkDxvk.Checked = cfg.EnableDxvk;
-            _chkDxvk.Visible = !GpuDetector.IsNvidiaGpu() || cfg.EnableDxvk;
+            _chkDxvk.Checked = ProcessService.DxvkFeatureEnabled && cfg.EnableDxvk;
+            _chkDxvk.Visible = ProcessService.DxvkFeatureEnabled && (!GpuDetector.IsNvidiaGpu() || cfg.EnableDxvk);
+            _chkDxvk.Enabled = ProcessService.DxvkFeatureEnabled;
 
             _lblGamePath.Text = GameLocatorService.IsValidGamePath(cfg.GamePath)
                 ? $"Game: {cfg.GamePath}"

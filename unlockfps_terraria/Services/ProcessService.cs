@@ -339,7 +339,13 @@ public sealed class ProcessService : IDisposable
         }
     }
 
+    // Temporarily disabled while DXVK stability issues are investigated.
+    internal const bool DxvkFeatureEnabled = false;
+
     internal static ProcessStartInfo PrepareRuntime(Config cfg, string dataDir)
+        => PrepareRuntime(cfg, dataDir, DxvkFeatureEnabled);
+
+    internal static ProcessStartInfo PrepareRuntime(Config cfg, string dataDir, bool allowDxvk)
     {
         string version = AppVersion.Display;
         byte[] stub = ReadRuntimeResource(StubExeResourceName);
@@ -353,7 +359,7 @@ public sealed class ProcessService : IDisposable
 
         // Windows searches the host executable directory before the game directory.
         // Keep the proxy out of the default host directory even after a crash.
-        if (cfg.EnableDxvk)
+        if (allowDxvk && cfg.EnableDxvk)
         {
             string sourceDir = Path.Combine(dataDir, "dxvk");
             Directory.CreateDirectory(sourceDir);
