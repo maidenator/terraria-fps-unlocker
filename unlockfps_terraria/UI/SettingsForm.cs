@@ -291,13 +291,14 @@ public sealed class SettingsForm : Form
         // Section 5: Advanced / Experimental
         AddSectionHeader("Advanced & Diagnostics");
 
-        bool showDxvk = !GpuDetector.IsNvidiaGpu() || _configService.Config.EnableDxvk;
+        bool showDxvk = ProcessService.DxvkFeatureEnabled && (!GpuDetector.IsNvidiaGpu() || _configService.Config.EnableDxvk);
         _chkDxvk = new CheckBox
         {
             Text = "Use Vulkan renderer via DXVK (optional; use Borderless Window)",
             Location = new Point(10, y),
             AutoSize = true,
-            Visible = showDxvk
+            Visible = showDxvk,
+            Enabled = ProcessService.DxvkFeatureEnabled
         };
         _chkDxvk.CheckedChanged += OnDxvkCheckedChanged;
         optScroll.Controls.Add(_chkDxvk);
@@ -599,7 +600,7 @@ public sealed class SettingsForm : Form
             cfg.InterpolateEntities = _chkInterpEntities.Checked;
             cfg.InterpolateGore = _chkInterpGore.Checked;
             cfg.ForceFrameSkipOff = _chkForceFrameSkipOff.Checked;
-            cfg.EnableDxvk = _chkDxvk.Checked;
+            cfg.EnableDxvk = ProcessService.DxvkFeatureEnabled && _chkDxvk.Checked;
             cfg.EnableProfiler = _chkEnableProfiler.Checked;
 #if EXPERIMENTAL
             cfg.EnableTileScratch = _chkTileScratch.Checked;

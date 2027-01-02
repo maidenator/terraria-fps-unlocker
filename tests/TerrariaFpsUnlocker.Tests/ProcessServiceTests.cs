@@ -9,6 +9,26 @@ namespace TerrariaFpsUnlocker.Tests;
 public class ProcessServiceTests
 {
     [Fact]
+    public void Dxvk_IsDisabledByDefaultInConfigAndRuntimeStaging()
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cfg = new Config { GamePath = Path.Combine(root, "game", "Terraria.exe"), EnableDxvk = true };
+            Assert.False(ProcessService.DxvkFeatureEnabled);
+
+            // Even before Sanitize(), PrepareRuntime must not stage DXVK while the feature flag is off.
+            var psi = ProcessService.PrepareRuntime(cfg, root);
+            Assert.False(Directory.Exists(Path.Combine(root, "dxvk")));
+            Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(psi.FileName)!, "d3d9.dll")));
+
+            cfg.Sanitize();
+            Assert.False(cfg.EnableDxvk);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public void Dxvk_OnlyStagesForOptedInHost_AndNeverUsesStaleCopy()
     {
         string root = Directory.CreateTempSubdirectory().FullName;
@@ -16,33 +36,33 @@ public class ProcessServiceTests
         {
             var cfg = new Config { GamePath = Path.Combine(root, "game", "Terraria.exe") };
             Assert.False(cfg.EnableDxvk);
-            var normal = ProcessService.PrepareRuntime(cfg, root);
+            var normal = ProcessService.PrepareRuntime(cfg, root, allowDxvk: true);
             string sourceDir = Path.Combine(root, "dxvk");
             Assert.False(Directory.Exists(sourceDir));
             cfg.EnableDxvk = true;
-            Assert.Throws<FileNotFoundException>(() => ProcessService.PrepareRuntime(cfg, root));
+            Assert.Throws<FileNotFoundException>(() => ProcessService.PrepareRuntime(cfg, root, allowDxvk: true));
             string source = Path.Combine(sourceDir, "d3d9.dll");
             File.WriteAllText(source, "not a DLL");
-            Assert.Throws<InvalidDataException>(() => ProcessService.PrepareRuntime(cfg, root));
+            Assert.Throws<InvalidDataException>(() => ProcessService.PrepareRuntime(cfg, root, allowDxvk: true));
             File.Copy(Path.Combine(Environment.SystemDirectory, "d3d9.dll"), source, true);
             if (Environment.Is64BitProcess)
-                Assert.Throws<InvalidDataException>(() => ProcessService.PrepareRuntime(cfg, root));
+                Assert.Throws<InvalidDataException>(() => ProcessService.PrepareRuntime(cfg, root, allowDxvk: true));
 
             // Use Windows' x86 D3D9 as a native PE fixture. Never execute it.
             string x86 = Environment.GetFolderPath(Environment.SpecialFolder.SystemX86);
             File.Copy(Path.Combine(x86, "user32.dll"), source, true);
-            Assert.Throws<InvalidDataException>(() => ProcessService.PrepareRuntime(cfg, root));
+            Assert.Throws<InvalidDataException>(() => ProcessService.PrepareRuntime(cfg, root, allowDxvk: true));
             File.Copy(Path.Combine(x86, "d3d9.dll"), source, true);
-            var enabled = ProcessService.PrepareRuntime(cfg, root);
+            var enabled = ProcessService.PrepareRuntime(cfg, root, allowDxvk: true);
             Assert.NotEqual(normal.FileName, enabled.FileName);
             Assert.True(File.Exists(enabled.FileName));
             Assert.Equal(sourceDir, enabled.Environment["DXVK_LOG_PATH"]);
             string staged = Path.Combine(Path.GetDirectoryName(enabled.FileName)!, "d3d9.dll");
             Assert.True(File.ReadAllBytes(source).AsSpan().SequenceEqual(File.ReadAllBytes(staged)));
             File.Delete(source);
-            Assert.Throws<FileNotFoundException>(() => ProcessService.PrepareRuntime(cfg, root));
+            Assert.Throws<FileNotFoundException>(() => ProcessService.PrepareRuntime(cfg, root, allowDxvk: true));
             cfg.EnableDxvk = false;
-            Assert.Equal(normal.FileName, ProcessService.PrepareRuntime(cfg, root).FileName);
+            Assert.Equal(normal.FileName, ProcessService.PrepareRuntime(cfg, root, allowDxvk: true).FileName);
             Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(normal.FileName)!, "d3d9.dll")));
             Assert.False(Directory.Exists(normal.WorkingDirectory));
         }
